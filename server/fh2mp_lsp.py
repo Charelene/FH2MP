@@ -46,6 +46,7 @@ import xbl  # noqa: E402
 import auth  # noqa: E402
 import gamedb_sync  # noqa: E402
 import home  # noqa: E402
+import crash_reports  # noqa: E402
 import launcher_api  # noqa: E402
 import ops_api  # noqa: E402
 import site_stats  # noqa: E402
@@ -636,6 +637,11 @@ def economy_settings(req):
     all-zero default paid 0 for everything. creditPerKm 1000 matches CreditsPerKm in the race templates
     (EntityModel/Templates/templates_races.xml) [inferred]; the other values were Turn 10's and are guesses [guess]. Online races pay
     100 * xp_audit.XP_SCALE XP per km (env FH2MP_XP_SCALE, default 10); offline races and the per-finish minimum (shared by both) stay 100."""
+    if os.environ.get("FH2MP_ECONOMY", "game") != "guess":
+        # The game has its own rates (ForzaEconomyState, copied into the economy module at profile load, FUN_14055d810) and what we send
+        # overwrites them; the values below are guesses, so by default the game keeps its own (offline play is stock). FH2MP_ECONOMY=guess
+        # sends them again (online XP scale included).
+        raise XlsError("the game's own economy values apply")
     online = int(round(100 * xp_audit.XP_SCALE))
     r = xls.default_struct(SC, SC.call_struct("ForzaUserGetEconomySettings_Results"))
     r["settings"].update({
@@ -780,7 +786,7 @@ def content_upload(req):
     xuid, _ = _me()
     data = bytes(req["uploadData"])
     try:
-        got = UGC.blob_write(req["contentId"], req["payloadOffset"], data, owner=xuid)
+        got = UGC.blob_write(UGC.content_blob(req["contentId"]), req["payloadOffset"], data, owner=xuid)
     except ugc.LimitError as e:
         raise XlsError(str(e))
     log(f"  Content.UploadContent id={req['contentId']} @{req['payloadOffset']} +{len(data)} of {req['payloadTotalSize']}: "
@@ -791,7 +797,7 @@ def content_upload(req):
 
 
 def content_download(req):
-    r = UGC.blob_read(req["contentId"], req["payloadOffset"], req["requestedSize"])
+    r = UGC.blob_read(UGC.content_blob(req["contentId"]), req["payloadOffset"], req["requestedSize"])
     if r is None:
         raise XlsError(f"no such content {req['contentId']}")
     chunk, last, total = r
@@ -1056,6 +1062,24 @@ def store_tuning_create(req):
     return {"contentFileId": fid}
 
 
+def store_photo_create(req):
+    """StorefrontPhoto.Create: lists a photo (title, keywords, preview) and returns its file id; the client then uploads the full picture
+    with UploadContent under that id (ugc.content_blob), and the photo is searchable once the upload is complete."""
+    xuid, _ = _me()
+    h, d = req["fileHeader"], req["photoDescription"]["base"]
+    try:
+        bid = UGC.blob_create(xuid, "", req["payloadSize"])
+    except ugc.LimitError as e:
+        raise XlsError(str(e))
+    fid = UGC.file_create("photo", xuid, h["Title"], h["Description"], h["Type"], None, req["payloadSize"], bytes(req["previewData"]), bid,
+                          make_id=d["MakeId"] or None, model_id=d["ModelId"] or None, kw1=h["KeywordOne"], kw2=h["KeywordTwo"],
+                          env=d["EnvironmentId"], track=d["TrackId"])
+    FILE_KIND[h["Type"]] = "photo"
+    log(f"  photo shared: file #{fid} {h['Title']!r} type={h['Type']} make={d['MakeId']} model={d['ModelId']} "
+        f"payload={req['payloadSize']} preview={len(req['previewData'])}B (upload as content {fid}, blob #{bid})")
+    return {"contentFileId": fid}
+
+
 def _search_files(kind, results_struct, label, req):
     p = req["searchParameters"]
     files = UGC.search(kind, p["MakeId"], p["ModelId"], p["ClassId"], p["KeywordOneId"], p["KeywordTwoId"], p["EnvironmentId"],
@@ -1072,6 +1096,32 @@ def store_search_liveries(req):
 
 def store_search_tunes(req):
     return _search_files("tune", "ForzaStorefrontSearchTuningFiles_Results", "SearchTuningFiles", req)
+
+
+def store_search_photos(req):
+    return _search_files("photo", "ForzaStorefrontSearchPhotoFiles_Results", "SearchPhotoFiles", req)
+
+
+PHOTO_PICKS_DAYS = 7        # "picks" tab: the most liked photos shared in the last week (all time when there are none)
+
+
+def _photo_list(results_struct, field, label, files, req):
+    tmpl = _elem_template(results_struct, field)
+    log(f"  {label} max={req['maxFiles']}: {len(files)} photos")
+    return {field: [_heavy(UGC.file_get(f["id"]), tmpl) for f in files]}        # file_get unpacks the preview
+
+
+def store_popular_photos(req):
+    """Storefront.GetPopularPhotos (the "Top Rated" tab)."""
+    files = UGC.popular("photo", min(max(req["maxFiles"], 0), 100) or 50)
+    return _photo_list("ForzaStorefrontGetPopularPhotos_Results", "PopularPhotos", "GetPopularPhotos", files, req)
+
+
+def store_featured_photos(req):
+    """Storefront.GetFeaturedPhotos (the curated tab): nobody curates, so the week's most liked photos stand in."""
+    n = min(max(req["maxFiles"], 0), 100) or 50
+    files = UGC.popular("photo", n, since=time.time() - PHOTO_PICKS_DAYS * 86400) or UGC.popular("photo", n)
+    return _photo_list("ForzaStorefrontGetFeaturedPhotos_Results", "FeaturedPhotos", "GetFeaturedPhotos", files, req)
 
 
 def store_heavy(req):
@@ -1847,6 +1897,10 @@ HANDLERS = {
     ("Forza.WebServices.StorefrontTuning", "Create"): ("", store_tuning_create),
     ("Forza.WebServices.Storefront", "SearchLiveryFiles"): ("", store_search_liveries),
     ("Forza.WebServices.Storefront", "SearchTuningFiles"): ("", store_search_tunes),
+    ("Forza.WebServices.StorefrontPhoto", "Create"): ("", store_photo_create),
+    ("Forza.WebServices.Storefront", "SearchPhotoFiles"): ("", store_search_photos),
+    ("Forza.WebServices.Storefront", "GetPopularPhotos"): ("", store_popular_photos),
+    ("Forza.WebServices.Storefront", "GetFeaturedPhotos"): ("", store_featured_photos),
     ("Forza.WebServices.Storefront", "GetFileHeavyWeightData"): ("", store_heavy),
     ("Forza.WebServices.Storefront", "GetMyFileList"): ("", store_my_files),
     ("Forza.WebServices.Storefront", "GetFileDataIfShared"): ("", store_if_shared),
@@ -2246,7 +2300,7 @@ class Handler(BaseHTTPRequestHandler):
         global SEQ
         SEQ += 1
         n = int(self.headers.get("Content-Length") or 0)
-        if (self.path.startswith("/v1/") and n > launcher_api.MAX_BODY) or (self.path.startswith("/ops/") and n > 65536) \
+        if (self.path.startswith("/v1/") and n > launcher_api.body_limit(self.path)) or (self.path.startswith("/ops/") and n > 65536) \
                 or n > ugc.MAX_REQUEST_BODY or n < 0:
             self.close_connection = True
             return self._reply_json(413, {"error": "too_large"})
@@ -2574,7 +2628,7 @@ def setup_auth():
     LAUNCHER = launcher_api.Ctx(
         AUTH, SOCIAL, launcher_api.LauncherConfig(), online_count, log=log, on_login=on_login,
         lsp_public={"url": os.environ.get("FH2MP_LSP_URL", f"http://{host}:{os.environ.get('FH2MP_LSP_PUBLIC_PORT', '5080')}")},
-        game_public=game_public, gamedb=gamedb_sync.GameDb(),
+        game_public=game_public, gamedb=gamedb_sync.GameDb(), crashes=crash_reports.CrashReports.from_env(log),
         boards=lambda kind, n: (home.build(sys.modules[__name__]) if kind == "home"
                                 else (ops_api.challenges if kind == "challenges" else ops_api.leaderboards)(sys.modules[__name__], n)))
     global OPS

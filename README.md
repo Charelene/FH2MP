@@ -134,8 +134,8 @@ release, using `release/notes/<tag>.md` as the description when that file exists
 - Forza Horizon 2, Xbox One build 1.0.0.64.
 - **Azimuth 0.9.10** only. The shim checks its hooks against byte signatures of that build and skips anything that does not match; the
   launcher warns you about other builds.
-- **FH2 Mod Platform 2.7.1** (or newer) by Trinculo54, the `d3dcompiler_47.dll` next to `azimuth.exe` that loads the shim. The launcher
-  downloads the author's 2.7.1 release when your folder has none or an older one, and never replaces a newer copy another mod brought.
+- **FH2 Mod Platform 2.7.2** (or newer) by Trinculo54, the `d3dcompiler_47.dll` next to `azimuth.exe` that loads the shim. The launcher
+  downloads the author's 2.7.2 release when your folder has none or an older one, and never replaces a newer copy another mod brought.
 - **[FH2 Extra Options](https://github.com/RokkuDayo/ForzaHorizon2_ExtraOptions) 0.2.98** by RokkuDayo, the only supported build. When the `winmm.dll` next to `azimuth.exe` is not that build, the launcher downloads the author's release (a setting turns that off; another `winmm.dll` is kept in `fh2extra`);
   by hand, put its `winmm.dll` and ini next to `azimuth.exe`, where the author's instructions put them.
 - Other FH2 Mod Platform mods load next to the shim; the platform refuses any hook of theirs that would overlap one of ours. Online play uses the server's car

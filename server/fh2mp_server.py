@@ -1171,7 +1171,8 @@ class Peer:
         self.car_payload_logs = 0
         self.kick_reason = None    # set by the car policy; acted on in tick()
         self.parts = None          # the car's 43 part ids as sent at join (parts.find_parts)
-        self.part_notes = 0        # part check log lines written for this client
+        self.part_notes = 0
+        self.odd_dumps = 0        # raw dumps of unreadable player objects logged for this client (ODD OBJECT, at most 4)
         self.part_logged = None    # (part list, policy) last reported, so one car is reported once and not on every update
         self.speed_ref = None      # (monotonic, position) the last speed was measured from
         self.top_kmh = 0.0         # highest measured speed (km/h)
@@ -1435,6 +1436,15 @@ class Server:
             if alien is not None:
                 peer.car_doubt_at = peer.car_seen_at
                 return self.unknown_car(peer, payload, *alien)
+        if found is None and (shaped := parts_check.find_shaped(size, payload)) is not None:
+            # a list the finder rejected for its unknown ids: still a part list, so it gets the same cleaning (an engine row the game does
+            # not have crashes every client that builds the car); a body that is no car of this game gets the stand-in car's list
+            if shaped[1][2] not in parts_check.P.TABLE_IDS["CarBody"]:
+                peer.car_doubt_at = peer.car_seen_at
+                return self.unknown_car(peer, payload, *shaped)
+            found = shaped
+        if found is None and (loose := parts_check.find_loose(size, payload)) is not None:
+            found = loose        # ids in the slots without a part type (a mod): same cleaning, see parts.find_loose
         if found is not None and TEST_CAR and (test := parts_check.stock_list(TEST_CAR)) is not None:
             self.log(f"{peer.addr[1]} TEST CAR: owner {peer.owner_id}'s car {found[1][2] // 1000} relayed as car {TEST_CAR}")
             return False, False, parts_check.write_parts(payload, found[0], test)
@@ -1443,6 +1453,12 @@ class Server:
             if peer.part_notes < 3:
                 peer.part_notes += 1
                 self.log(f"{peer.addr[1]} part check: no part list found in the {size}-bit player object (owner {peer.owner_id})")
+            if peer.odd_dumps < 4:
+                # probe (2026-10-23): one player's object of this kind crashed a whole lobby (11 clients, the same second) and joins with one were
+                # followed by a client death 33 % of the time, against 5 % for ordinary joins. The whole object goes into the log, in the same
+                # format as the WIPE dumps (little-endian bytes of the payload), so it can be decoded and compared
+                peer.odd_dumps += 1
+                self.log(f"{peer.addr[1]} ODD OBJECT: owner {peer.owner_id} xuid {peer.xuid:#x} {size} bits hex={payload.to_bytes((size + 7) // 8, 'little').hex()}")
             return False, False, payload
         offset, words = found
         peer.parts = words

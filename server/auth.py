@@ -102,7 +102,10 @@ def norm_ip(ip):
 
 
 _FOLD = str.maketrans({"0": "o", "1": "i", "l": "i", "3": "e", "4": "a", "5": "s", "7": "t", "$": "s", "@": "a", "!": "i"})
-_TAG_OK = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9 ._-]*[A-Za-z0-9])?$")
+# Azimuth only accepts "1 to 15 letters, digits and single spaces, starting with a letter" as the in-game name and shows "Player 1"
+# for anything else (found in azimuth.exe, 2026-10-23), so new names follow that; older accounts keep theirs, the launcher turns them
+# into a name Azimuth takes (launcher azimuth.ingame_name).
+_TAG_OK = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+)*$")
 RESERVED = ("admin", "moderator", "staff", "official", "support", "turn10", "microsoft", "xbox", "playground", "azimuth", "fh2mp",
             "server", "system", "host", "guest", "drivatar", "anonymous", "nobody", "everyone", "undefined", "null")
 HATE = ("nigger", "nigga", "faggot", "tranny", "retard", "hitler", "rapist")      # blocked anywhere in a name
@@ -125,7 +128,7 @@ def validate_gamertag(tag, extra_blocked=()):
     if not (TAG_MIN <= len(tag) <= TAG_MAX):
         raise AuthError(400, "bad_gamertag", f"a gamertag has {TAG_MIN} to {TAG_MAX} characters")
     if not _TAG_OK.match(tag) or "  " in tag:
-        raise AuthError(400, "bad_gamertag", "use letters, digits, space, '.', '_' or '-' (starting and ending with a letter or digit)")
+        raise AuthError(400, "bad_gamertag", "use letters, digits and single spaces, starting with a letter")
     key = fold_tag(tag)
     if len(key) < 2:
         raise AuthError(400, "bad_gamertag", "too short once spaces and symbols are ignored")

@@ -6,13 +6,13 @@ from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QProgressBar,
                                QVBoxLayout, QWidget)
 
-from .. import azimuth, keystore, launch, paths, shim, updater
+from .. import azimuth, crashreport, keystore, launch, paths, shim, updater
 from ..api import ApiError
 from ..constants import AZIMUTH_PAGE, GITHUB_REPO
 from ..core import Launcher, PlayBlocked, friendly
 from ..version import __version__
 from . import images, theme
-from .dialogs import ProfileDialog, RecoveryDialog, SettingsDialog, open_folder
+from .dialogs import CrashReportDialog, ProfileDialog, RecoveryDialog, SettingsDialog, open_folder
 from . import sfx
 from .widgets import (AccountButton, Banner, Brand, Carousel, DetailSheet, GradientText, Hero, IconButton, LinkButton, OnlineCount, PlaySplit,
                       has_detail, link_colour, menu)
@@ -38,6 +38,7 @@ class MainWindow(QMainWindow):
         self._update_asked = False
         self._avatar_png = None
         self._launched_at = 0
+        self._crash_dialog = False
         self._build()
         link_colour()
         self.poll = QTimer(self)
@@ -118,6 +119,9 @@ class MainWindow(QMainWindow):
         self.play.clicked.connect(lambda: self.on_play())
         pm = menu(self)
         pm.addAction("Start with Azimuth settings", lambda: self.on_play(azimuth_window=True))
+        off = pm.addAction("Play offline", lambda: self.on_play_offline())
+        off.setToolTip("Start the game without FH2MP: no sign-in, no server, no online features, nothing synced")
+        pm.setToolTipsVisible(True)
         if paths.is_dev():
             sa = pm.addAction("Sign in only", self.on_session_only)
             sa.setToolTip("Sign in and write the session next to the shim without starting the game (start it yourself: rig, Steam, debugger)")
@@ -332,6 +336,33 @@ class MainWindow(QMainWindow):
         else:
             self.refresh_all()
             self._load_avatar()
+            self._check_crash()               # a crash while the launcher was closed (or the game was started from Steam)
+
+    def _check_crash(self):
+        """Offer to send a report when Azimuth recorded a crash since the last one was dealt with (see crashreport.check)."""
+        lc = self.lc
+        if lc.game_running() or self._crash_dialog:
+            return
+
+        def shown(found):
+            crash, report = found
+            if not crash or lc.game_running():
+                return
+            self._crash_dialog = True
+            try:
+                d = CrashReportDialog(lc, report, self)
+                d.exec()
+                crashreport.handled(lc.settings, crash)
+                if not d.ask_again:
+                    lc.settings["crash_report_ask"] = False
+                    lc.settings.save()
+            finally:
+                self._crash_dialog = False
+
+        def find(job):
+            crash = crashreport.check(lc.settings)
+            return crash, crash and crashreport.build(lc, crash)
+        run_async(find, shown, lambda e: None)
 
     def run_wizard(self):
         w = Wizard(self.lc, self)
@@ -500,6 +531,31 @@ class MainWindow(QMainWindow):
         run_async(work, ok, fail, progress=self.progress.setValue)
 
     # ---- play
+    def on_play_offline(self, force=False):
+        lc = self.lc
+        if self._busy or lc.game_running():
+            return
+        self.set_busy(True, "Starting offline...")
+
+        def work(job):
+            lc.play_offline(force_unsupported=force)
+
+        def ok(_r):
+            import time
+            self._launched_at = time.time()
+            self.set_busy(False, "Game started offline. Nothing is sent to the server.")
+            self.render()
+
+        def fail(e):
+            self.set_busy(False)
+            self.render()
+            if isinstance(e, PlayBlocked) and e.code == "azimuth_unsupported":
+                if QMessageBox.question(self, "Untested Azimuth", f"{e}\nStart anyway?") == QMessageBox.StandardButton.Yes:
+                    return self.on_play_offline(force=True)
+                return self.say("Cancelled.")
+            self.say(str(e) if isinstance(e, (PlayBlocked, launch.LaunchError)) else friendly(e), theme.BAD)
+        run_async(work, ok, fail)
+
     def on_play(self, force=False, azimuth_window=False):
         lc = self.lc
         if self._busy or lc.game_running():
@@ -546,6 +602,11 @@ class MainWindow(QMainWindow):
                 return self.say(str(e), theme.BAD)
             if isinstance(e, ApiError) and e.code == "unknown_account":
                 return self._signup_existing()
+            if isinstance(e, ApiError) and e.code == "unreachable":
+                if QMessageBox.question(self, "Can't reach the server", f"{friendly(e)}\n\nPlay offline instead? Online features are off and "
+                                        "nothing is synced.") == QMessageBox.StandardButton.Yes:
+                    return self.on_play_offline()
+                return self.say(friendly(e), theme.BAD)
             if isinstance(e, launch.LaunchError):
                 return self.say(str(e), theme.BAD)
             if isinstance(e, ApiError) and e.code == "banned":
@@ -592,6 +653,7 @@ class MainWindow(QMainWindow):
             else:
                 self.say("")
             self.render()
+            QTimer.singleShot(0, self._check_crash)
 
     def closeEvent(self, e):
         lc = self.lc

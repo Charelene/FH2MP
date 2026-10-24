@@ -266,6 +266,44 @@ class LspTests(unittest.TestCase):
         r, res = call(S, "GetFileKeywords", {"fileType": 0, "maxKeywordResults": 50})
         self.assertIn("Drift", [k["Keyword"] for k in res["keywords"]])
 
+    def test_photo_share_upload_list_and_download(self):
+        S = "Forza.WebServices.Storefront"
+        X = "Xls.WebServices.Content"
+        pic = os.urandom(600_000)
+        r, res = call("Forza.WebServices.StorefrontPhoto", "Create", {
+            "fileHeader": {"Title": "Sunset", "Description": "Nice", "Type": 1, "PayloadSize": len(pic), "KeywordOne": 2},
+            "photoDescription": {"base": {"MakeId": 21, "ModelId": 325, "EnvironmentId": 1, "TrackId": 7}},
+            "payloadSize": len(pic), "previewData": b"\x89PNGpreview"})
+        self.assertEqual(r, 0)
+        fid = res["contentFileId"]
+        self.assertNotEqual(fid, 0)
+        r, res = call(S, "GetPopularPhotos", {"maxFiles": 50})
+        self.assertNotIn(fid, [x["Id"] for x in res["PopularPhotos"]])          # hidden until the upload is complete
+        for off in range(0, len(pic), 262144):                                  # the client's chunk size, contentId = the file id
+            r, res = call(X, "UploadContent", {"contentId": fid, "payloadOffset": off, "payloadTotalSize": len(pic),
+                                                "uploadData": pic[off:off + 262144]})
+            self.assertEqual((r, res["payloadUploadedSize"]), (0, min(off + 262144, len(pic))))
+        L.CTX.xuid = 0x0009000000000043                                          # another player browses and downloads it
+        for method, key in (("GetPopularPhotos", "PopularPhotos"), ("GetFeaturedPhotos", "FeaturedPhotos")):
+            r, res = call(S, method, {"maxFiles": 50})
+            mine = [x for x in res[key] if x["Id"] == fid]
+            self.assertEqual([(x["Title"], bytes(x["PreviewPayload"]), x["PayloadSize"]) for x in mine],
+                             [("Sunset", b"\x89PNGpreview", len(pic))], method)
+        r, res = call(S, "SearchPhotoFiles", {"searchParameters": {"MakeId": 21, "ClassId": -1}, "maxFiles": 10})
+        self.assertIn(fid, [x["Id"] for x in res["searchResults"]])
+        r, res = call(S, "SearchPhotoFiles", {"searchParameters": {"MakeId": 22, "ClassId": -1}, "maxFiles": 10})
+        self.assertNotIn(fid, [x["Id"] for x in res["searchResults"]])
+        got, off = b"", 0
+        while True:
+            r, res = call(X, "DownloadContent", {"contentId": fid, "payloadOffset": off, "requestedSize": 262144})
+            got += bytes(res["downloadData"])
+            off = len(got)
+            if res["isLastBuffer"]:
+                break
+        self.assertEqual((got, res["totalSize"]), (pic, len(pic)))
+        r, _ = call(X, "UploadContent", {"contentId": fid, "payloadOffset": 0, "payloadTotalSize": len(pic), "uploadData": b"x"})
+        self.assertNotEqual(r, 0)                                                # somebody else's photo cannot be overwritten
+
     def test_car_clubs(self):
         C = "Forza.WebServices.Club"
         K = "Forza.WebServices.CarClub"
