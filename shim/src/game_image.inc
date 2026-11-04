@@ -24,9 +24,15 @@ static int readable_game_range(const void *address, SIZE_T size)
     return 1;
 }
 
+#ifdef FH2MP_PERF
+static volatile LONG g_perf_reads;      /* read_game_memory calls, each is 2x VirtualQuery + ReadProcessMemory (perf.inc) */
+#endif
 static int read_game_memory(const void *address, void *out, SIZE_T size)
 {
     SIZE_T got = 0;
+#ifdef FH2MP_PERF
+    InterlockedIncrement(&g_perf_reads);
+#endif
     /* Wine 6 can also copy a page revoked after the initial range check.
      * Inspect the mapping again before trusting the copied header/fields.
      */
