@@ -349,7 +349,8 @@ func (e *Eliminator) takeDrop(i int, p *EliminatorPlayer, now float64) {
 
 // pickups: a car that drives over a drop takes it. The server sees every car, so the game needs no pickup detection of its own.
 func (e *Eliminator) pickups(now float64) {
-	for o, p := range e.Players {
+	for _, o := range e.order() { // in owner order, so two cars on one drop always give it to the same one
+		p := e.Players[o]
 		pos, ok := e.pos[o]
 		if !ok || p.Eliminated {
 			continue

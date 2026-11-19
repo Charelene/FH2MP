@@ -14,8 +14,9 @@ import (
 // game's own navigation file. Read once per path; only the paved nodes are kept.
 var roadNodeCache struct {
 	sync.Mutex
-	path  string
-	nodes []navgraph.Node
+	path   string
+	nodes  []navgraph.Node
+	failed string // the path whose failure was logged: a table added later is read by the next match's world, without a second line
 }
 
 func roadNodesPath() string { return envStr("FH2MP_ROADNODES", DataDir+"/roadnodes.txt") }
@@ -25,18 +26,26 @@ func (h *Hub) roadNodes() []navgraph.Node {
 	path := roadNodesPath()
 	roadNodeCache.Lock()
 	defer roadNodeCache.Unlock()
-	if roadNodeCache.path == path {
+	if roadNodeCache.path == path && roadNodeCache.nodes != nil {
 		return roadNodeCache.nodes
 	}
 	roadNodeCache.path, roadNodeCache.nodes = path, nil
 	f, err := os.Open(path)
 	if err != nil {
+		if roadNodeCache.failed == path {
+			return nil
+		}
+		roadNodeCache.failed = path
 		elimLog.Warn(fmt.Sprintf("road node table %s cannot be read (%v): Eliminator head-to-heads and final races get no destination; make it with fh2mp-navexport", path, err))
 		return nil
 	}
 	defer f.Close()
 	all, err := navgraph.ReadNodes(f)
 	if err != nil {
+		if roadNodeCache.failed == path {
+			return nil
+		}
+		roadNodeCache.failed = path
 		elimLog.Warn(fmt.Sprintf("road node table %s is not usable (%v): Eliminator head-to-heads and final races get no destination", path, err))
 		return nil
 	}

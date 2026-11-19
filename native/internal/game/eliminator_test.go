@@ -446,3 +446,27 @@ func TestEliminatorRouteGoesToTheRacersOnly(t *testing.T) {
 		t.Errorf("no line for the ignored waypoint")
 	}
 }
+
+// The road node table: a match's world reads the paved nodes from FH2MP_ROADNODES; a table that is missing gives none, and one added later
+// is read by the next match's world.
+func TestEliminatorRoadNodeTable(t *testing.T) {
+	path := t.TempDir() + "/roadnodes.txt"
+	t.Setenv("FH2MP_ROADNODES", path)
+	var h *Hub
+	if got := h.roadNodes(); got != nil {
+		t.Fatalf("%d nodes from a table that does not exist", len(got))
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := []navgraph.Node{{ID: 1, X: 10, Z: 20, Class: navgraph.ClassA}, {ID: 2, X: 30, Z: 40, Class: navgraph.ClassDirt}, {ID: 7, X: 50, Z: 60, Class: navgraph.ClassFreeway}}
+	if err := navgraph.WriteNodes(f, "test_00", nodes); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	got := h.roadNodes()
+	if len(got) != 2 || got[0].ID != 1 || got[1].ID != 7 {
+		t.Fatalf("nodes %+v, want the two paved ones (ids 1 and 7)", got)
+	}
+}
