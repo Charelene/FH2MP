@@ -397,8 +397,13 @@ func (e *Eliminator) pickups(now float64) {
 	}
 }
 
-// damage drains the health of a car outside the area; none while it races (its destination is inside, and the race decides).
+// damage drains the health of a car outside the area; none while it races (its destination is inside, and the race decides), and none before
+// the first shrink starts: a car whose position the server learns only after the drop (its game was still loading) may start outside and gets
+// the first stage's wait to come in.
 func (e *Eliminator) damage(now, dt float64) {
+	if e.Area == 0 && now-e.stageAt < e.tune.StageWaitS {
+		return
+	}
 	r := e.Radius(now)
 	drain := e.tune.DrainPerS * (1 + 0.5*float64(e.Area)) * dt
 	for _, o := range e.order() {

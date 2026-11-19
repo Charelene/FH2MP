@@ -296,11 +296,16 @@ func TestEliminatorHeadToHeadTimeout(t *testing.T) {
 }
 
 // Outside the area a car loses its 63 health over 30 s at stage 0 and is out with "no health left outside the area"; a car inside loses
-// nothing.
+// nothing. Before the first shrink starts (the first stage's 75 s wait) nobody loses health: a car whose position comes late may start outside.
 func TestEliminatorAreaDrainsHealth(t *testing.T) {
 	m := newElimMatch(t, map[int][3]float64{1: {0, 0, 0}, 2: {100, 0, 0}, 3: {0, 0, 100}})
 	c := m.e.Centre
 	m.pos[3] = [3]float64{c[0] + 6000, 0, c[1]}
+	m.tick(m.e.stageAt + 74)
+	if h := m.e.Players[3].Health; h != ElimHealthMax {
+		t.Fatalf("health %.1f outside the area before the first shrink, want 63", h)
+	}
+	m.tick(m.e.stageAt + 75)
 	start := m.now
 	m.tick(start + 10)
 	if h := m.e.Players[3].Health; math.Abs(h-(63-21)) > 1.1 {
@@ -309,13 +314,15 @@ func TestEliminatorAreaDrainsHealth(t *testing.T) {
 	if h := m.e.Players[1].Health; h != ElimHealthMax {
 		t.Fatalf("a car inside the area lost health: %.1f", h)
 	}
-	m.tick(start + 29)
+	// the first shrink takes 25 s at 2.1 a second (52.5), then stage 1 drains half again, 3.15 a second: the last 10.5 go in 3.3 s, out at about 28.3 s
+	// (the server ticks every half second here, so within one tick of that)
+	m.tick(start + 27.5)
 	if m.e.Players[3].Eliminated {
-		t.Fatalf("out after 29 s outside, before its health ran out")
+		t.Fatalf("out after 27.5 s outside, before its health ran out")
 	}
-	m.tick(start + 31)
+	m.tick(start + 29)
 	if p := m.e.Players[3]; !p.Eliminated || p.Out != ElimOutNoHealth || p.Place != 3 {
-		t.Fatalf("after 31 s outside: out %v, reason %d, place %d; want out, no health (%d), place 3", p.Eliminated, p.Out, p.Place, ElimOutNoHealth)
+		t.Fatalf("after 29 s outside: out %v, reason %d, place %d; want out, no health (%d), place 3", p.Eliminated, p.Out, p.Place, ElimOutNoHealth)
 	}
 }
 
