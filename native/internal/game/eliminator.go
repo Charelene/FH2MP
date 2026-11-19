@@ -49,10 +49,11 @@ const (
 
 // Reply flags (reply byte 56), mirrored by EL_FLAG_* in eliminator_wire.h.
 const (
-	elimFlagShrinking  = 1 // the play area still has steps to shrink
-	elimFlagEliminated = 2 // the asking player is out
-	elimFlagJoined     = 4 // the asking player is in the mode
-	elimFlagOutside    = 8 // the asking player's car is outside the area and losing health
+	elimFlagShrinking  = 1  // the play area still has steps to shrink
+	elimFlagEliminated = 2  // the asking player is out
+	elimFlagJoined     = 4  // the asking player is in the mode
+	elimFlagOutside    = 8  // the asking player's car is outside the area and losing health
+	elimFlagReach      = 16 // another car still in and not racing is within challenge reach of the asking player's (a challenge would find it)
 )
 
 // Eliminator phases (reply byte 53), mirrored by EL_PHASE_* in eliminator_wire.h.
@@ -820,6 +821,14 @@ func (e *Eliminator) snapshot(data []byte, owner int, now float64) []byte {
 			binary.LittleEndian.PutUint16(you[14:], uint16(int16(math.Max(-32767, math.Min(32767, math.Round(edge))))))
 			if edge > 0 && !p.Eliminated {
 				reply[56] |= elimFlagOutside
+			}
+		}
+		if known && e.Phase == ElimPhaseActive && !p.Eliminated && p.Duel == nil {
+			for o, q := range e.Players {
+				if qp, ok := e.pos[o]; ok && o != owner && !q.Eliminated && q.Duel == nil && q.ChallengedBy == 0 && math.Hypot(qp[0]-pos[0], qp[2]-pos[2]) <= e.tune.ChallengeM {
+					reply[56] |= elimFlagReach
+					break
+				}
 			}
 		}
 		if d := p.Duel; d != nil {

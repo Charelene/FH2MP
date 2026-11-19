@@ -65,6 +65,7 @@ static const unsigned char el_header[19] = {255,255,254,255,0,0,0,0,0,0,0,'F','H
 #define EL_FLAG_ELIMINATED 2u  /* the asking player is out */
 #define EL_FLAG_JOINED 4u      /* the asking player is in the mode */
 #define EL_FLAG_OUTSIDE 8u     /* the asking player's car is outside the area and losing health */
+#define EL_FLAG_REACH 16u      /* another car still in and not racing is within challenge reach: a challenge would find it */
 
 /* Why a player is out ("you" byte 4): FH4's elimination reasons in FH4's order from 1 (4, FH4's debug reason, unused). */
 #define EL_OUT_NONE 0u

@@ -243,12 +243,23 @@ func TestEliminatorHeadToHeadEliminatesTheLoser(t *testing.T) {
 	}
 }
 
-// A challenge reaches only a car within 150 m.
+// A challenge reaches only a car within 150 m, and the reply says when one is in reach.
 func TestEliminatorChallengeNeedsACarInReach(t *testing.T) {
 	m := newElimMatch(t, map[int][3]float64{1: {0, 0, 0}, 2: {400, 0, 0}})
 	m.cmd(1, ElimCmdChallenge, 2)
+	if r := m.e.snapshot(make([]byte, elimBase), 1, m.now); r[56]&elimFlagReach != 0 {
+		t.Errorf("the reply says a car is in reach with the other car 400 m away")
+	}
 	if m.e.Players[2].ChallengedBy != 0 {
 		t.Fatalf("a car 400 m away was challenged")
+	}
+	m.pos[2] = [3]float64{60, 0, 0}
+	if r := m.e.snapshot(make([]byte, elimBase), 1, m.now); r[56]&elimFlagReach == 0 {
+		t.Errorf("the reply does not say a car is in reach with the other car 60 m away")
+	}
+	m.cmd(1, ElimCmdChallenge, 2)
+	if m.e.Players[2].ChallengedBy != 1 {
+		t.Fatalf("a car 60 m away was not challenged")
 	}
 	if !strings.Contains(m.events(), "not within 150 m") {
 		t.Errorf("no line for the refused challenge:\n%s", m.events())
