@@ -1,4 +1,5 @@
 /* FH2MP Eliminator side channel v1 (DRAFT — groundwork).
+ * The framing is Trinculo54's (Avalon), PR 512; the 28-byte player block of the reply was added with the referee.
  *
  * The Eliminator is a battle-royale mode run by the server inside an Online Free Roam world
  * (see docs/eliminator/design.md). Its FH2MP-specific state — join/leave, challenge/accept,
@@ -9,7 +10,7 @@
  * The transport and the ticket (server address, HMAC key, xuid, epoch) come from the lighting
  * feature (lighting_sync.inc): this header only defines the Eliminator framing on top of them.
  *
- * Framing (same discipline as lighting/honk): a fixed 58-byte base, then (reply only) 4 bytes about
+ * Framing (same discipline as lighting/honk): a fixed 58-byte base, then (reply only) 28 bytes about
  * the asking player and the drop records, then the 32-byte MAC over everything before it. Bytes 9-10
  * are the whole datagram's length, in the reply too.
  *
@@ -29,9 +30,13 @@
 /* Fixed header: side header + magic. */
 static const unsigned char el_header[19] = {255,255,254,255,0,0,0,0,0,0,0,'F','H','2','M','P','E','L','1'};
 
-/* Reply only, straight after the base: 4 bytes about the asking player (car class tier, the owner id
- * of who challenged them or 0, 2 reserved). Mirrored by the server (elimYou). */
-#define EL_YOU 4u
+/* Reply only, straight after the base: 28 bytes about the asking player, mirrored by the server (elimYou, Eliminator.snapshot):
+ * 0 car class tier, 1 who challenged them (owner id, 0 none), 2 head-to-head opponent, 3 health 0..63, 4 why out (EL_OUT_*),
+ * 5 race kind (EL_RACE_*), 6-7 own and 8-9 the nearest rival's distance to the destination (metres, 0xffff unknown), 10-11 seconds
+ * left in the race, 12-13 seconds to the phase's next step (the drop, the next shrink; 0xffff none), 14-15 metres outside the area
+ * (signed, negative inside, -32768 unknown), 16 place, 17 the winner's owner id, 18-19 reserved, 20-23 and 24-27 the destination's
+ * x and z (float32, world metres). */
+#define EL_YOU 28u
 
 /* Wire record for one car drop in the reply. Mirrored by the server. */
 #define EL_DROP_MAX 24u
@@ -43,7 +48,7 @@ static const unsigned char el_header[19] = {255,255,254,255,0,0,0,0,0,0,0,'F','H
 #define EL_PHASE_WAITING 1u
 #define EL_PHASE_DROPPING 2u
 #define EL_PHASE_ACTIVE 3u
-#define EL_PHASE_HEADTOHEAD 4u
+#define EL_PHASE_FINAL 4u      /* the final race: everybody still in races to one destination */
 #define EL_PHASE_FINISHED 5u
 
 /* Commands (request byte 53). Matches EliminatorCmd in native/internal/game/eliminator.go. */
@@ -59,8 +64,37 @@ static const unsigned char el_header[19] = {255,255,254,255,0,0,0,0,0,0,0,'F','H
 #define EL_FLAG_AREA_SHRINKING 1u
 #define EL_FLAG_ELIMINATED 2u  /* the asking player is out */
 #define EL_FLAG_JOINED 4u      /* the asking player is in the mode */
+#define EL_FLAG_OUTSIDE 8u     /* the asking player's car is outside the area and losing health */
+
+/* Why a player is out ("you" byte 4): FH4's elimination reasons in FH4's order from 1 (4, FH4's debug reason, unused). */
+#define EL_OUT_NONE 0u
+#define EL_OUT_NO_HEALTH 1u
+#define EL_OUT_LOST_HEAD_TO_HEAD 2u
+#define EL_OUT_ABORTED_HEAD_TO_HEAD 3u
+#define EL_OUT_LOST_FINAL_RACE 5u
+#define EL_OUT_HEAD_TO_HEAD_TIMEOUT 6u
+
+/* Race kinds ("you" byte 5). */
+#define EL_RACE_NONE 0u
+#define EL_RACE_HEAD_TO_HEAD 1u
+#define EL_RACE_FINAL 2u
 
 typedef struct { unsigned char id, cls; float x, z; } el_drop;   /* id 1.., cls = car class tier, x/z = world metres */
+
+/* One reply, unpacked: the match (phase, players still in, shrinks done, EL_FLAG_* about the asking player), the asking player's block
+ * and the drops. Distances and seconds are 0xffff when unknown or none; edge is metres outside the area, negative inside, -32768 unknown. */
+typedef struct {
+    unsigned char phase, players, area, flags;
+    unsigned char tier, challenger, opponent, health, out, race, place, winner;
+    unsigned short mine_m, rival_m, race_s, next_s;
+    short edge_m;
+    float dest_x, dest_z;
+    unsigned count;
+    el_drop drops[EL_DROP_MAX];
+} el_state;
+
+static unsigned short el_u16(const unsigned char *p) { return (unsigned short)(p[0] | p[1] << 8); }
+static float el_f32(const unsigned char *p) { float f; unsigned char *d = (unsigned char *)&f; unsigned b; for (b = 0; b < 4; b++) d[b] = p[b]; return f; }
 
 static int el_finite(float f) { return f == f && f - f == 0.0f; }
 
@@ -81,15 +115,11 @@ static void el_request(unsigned char out[EL_REQUEST], const unsigned char key[32
 }
 
 /* Validates a reply (same rules as light_response/honk_response: this player's xuid and epoch, a
- * sequence that is new and recent, the signature) and unpacks phase/players/area/flags, the asking
- * player's tier and challenger, and the drop records into `out`; returns 1 and *count, or 0 for
- * anything else. */
+ * sequence that is new and recent, the signature) and unpacks it into *st; returns 1, or 0 for anything else (*st is then
+ * partly written and must not be used). */
 static int el_response(const unsigned char *data, unsigned n, const unsigned char key[32],
                        unsigned long long xuid, unsigned long long sent, unsigned long long received,
-                       const unsigned char epoch[16],
-                       unsigned char *phase, unsigned char *players, unsigned char *area, unsigned char *flags,
-                       unsigned char *tier, unsigned char *challenger,
-                       el_drop out[EL_DROP_MAX], unsigned *count)
+                       const unsigned char epoch[16], el_state *st)
 {
     unsigned i, j, c; unsigned char mac[32]; unsigned long long seq;
     if (n < EL_BASE + EL_YOU + EL_MAC || n > EL_LIMIT || !light_equal(data, el_header, 9) || !light_equal(data + 11, el_header + 11, 8) ||
@@ -99,10 +129,15 @@ static int el_response(const unsigned char *data, unsigned n, const unsigned cha
     if (seq <= received || seq > sent || sent - seq > 20 || c > EL_DROP_MAX || n != EL_BASE + EL_YOU + EL_RECORD * c + EL_MAC) return 0;
     hmac_sha256(key, 32, data, n - EL_MAC, mac);
     if (!light_equal(mac, data + n - EL_MAC, EL_MAC)) return 0;
-    *phase = data[53]; *players = data[54]; *area = data[55]; *flags = data[56];
-    *tier = data[EL_BASE]; *challenger = data[EL_BASE + 1];
+    { const unsigned char *y = data + EL_BASE;
+      st->phase = data[53]; st->players = data[54]; st->area = data[55]; st->flags = data[56];
+      st->tier = y[0]; st->challenger = y[1]; st->opponent = y[2]; st->health = y[3]; st->out = y[4]; st->race = y[5];
+      st->mine_m = el_u16(y + 6); st->rival_m = el_u16(y + 8); st->race_s = el_u16(y + 10); st->next_s = el_u16(y + 12);
+      st->edge_m = (short)el_u16(y + 14); st->place = y[16]; st->winner = y[17];
+      st->dest_x = el_f32(y + 20); st->dest_z = el_f32(y + 24);
+      if (st->health > 63 || st->race > EL_RACE_FINAL || !el_finite(st->dest_x) || !el_finite(st->dest_z)) return 0; }
     for (i = 0; i < c; i++) {
-        const unsigned char *r = data + EL_BASE + EL_YOU + EL_RECORD * i; el_drop *o = out + i; unsigned k;
+        const unsigned char *r = data + EL_BASE + EL_YOU + EL_RECORD * i; el_drop *o = st->drops + i; unsigned k;
         o->id = r[0]; o->cls = r[1];
         for (k = 0; k < 2; k++) {
             unsigned char *dst = (unsigned char *)&o->x + 4 * k; unsigned b;
@@ -110,9 +145,9 @@ static int el_response(const unsigned char *data, unsigned n, const unsigned cha
             if (!el_finite(k ? o->z : o->x)) return 0;
         }
         if (!o->id || o->id == 255) return 0;
-        for (j = 0; j < i; j++) if (out[j].id == o->id) return 0;
+        for (j = 0; j < i; j++) if (st->drops[j].id == o->id) return 0;
     }
-    *count = c;
+    st->count = c;
     return 1;
 }
 

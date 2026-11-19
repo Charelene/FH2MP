@@ -26,6 +26,12 @@ func (w *World) SetGroupSatNav(peer *Peer, node int32) {
 			peer.Addr.Port, node, peer.Owner, pyBool(w.Roadtrip), pyBool(w.Carmeet), peer.LobbyType), diag.Info)
 		return
 	}
+	if w.El != nil {
+		// an Eliminator match's group route is each racer's destination (eliminator.go elimFlush); a waypoint set to everybody would replace it
+		w.LogEvery([2]any{"groupnav-elim", peer.Addr}, 30.0, fmt.Sprintf("%d group route (node %d) from owner %d ignored: in an Eliminator match the group route shows a race's destination to its racers",
+			peer.Addr.Port, node, peer.Owner), diag.Info)
+		return
+	}
 	who := "public game"
 	if w.Private {
 		if w.Leader != peer {

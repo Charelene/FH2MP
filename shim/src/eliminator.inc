@@ -1,4 +1,6 @@
 /* FH2MP Eliminator — client groundwork (DRAFT). See docs/eliminator/design.md.
+ * Written by Trinculo54 (Avalon) as the groundwork of the mode (PR 512); the race state it shows comes
+ * from the server's referee (native/internal/game/eliminator.go).
  *
  * This file is the client half of the Eliminator battle-royale mode and is a *scaffold*: it wires up
  * the three pillars the mode needs (custom UI, camera movements, car drops) with the parts that are
@@ -14,9 +16,13 @@
  *                      world that hosts the mode.
  *   - Camera movements: nothing yet. The known anchor (game+0x1031e40, CCamAnimPlayer) is the
  *                      function camanim_guard.inc hooks; see the camera section below.
- *   - Car drops       : holds the server's drop list (el_response). Detecting a pickup (the local
- *                      player's position, TODO-RE address) and spawning the pickup car in the world
- *                      are TODO-RE; EL_CMD_DROP_CLAIM already round-trips.
+ *   - Car drops       : holds the server's drop list (el_response). The server takes a drop for a car
+ *                      that drives over it (it sees every car), so the shim detects nothing; showing
+ *                      the drops in the world is still to come.
+ *   - Races           : the referee is the server (eliminator.go): a head-to-head or the final race
+ *                      sends the racers' games the destination as their group route, which the game
+ *                      draws on its map and HUD itself; the reply carries the race, the distances,
+ *                      health and place for the HUD (el_state).
  *
  * Two entry points, matching the shim's init split:
  *   - eliminator_ui_init()   : called from fh2mod_init (the HUD/pad/page must be registered there).
@@ -65,11 +71,9 @@ static unsigned g_el_parts;                    /* the HUD parts shown now; the w
 #define EL_IDLE_MS 2000u
 #define EL_LIVE_MS 3000u
 
-/* The latest reply, mirrored from the server. */
+/* The latest reply, mirrored from the server: the match, this player's block (race, destination, health, place) and the drops. */
 static struct {
-    unsigned char phase, players, area, flags, tier, challenger;
-    unsigned count;
-    el_drop drops[EL_DROP_MAX];
+    el_state s;
     ULONGLONG response_at;
 } g_el;
 
@@ -115,8 +119,8 @@ static void eliminator_hud_update(void)
     st.size = sizeof st;
 
     AcquireSRWLockShared(&g_el_lock);
-    phase = g_el.phase; flags = g_el.flags; tier = g_el.tier; challenger = g_el.challenger;
-    el_dec(players, g_el.players); el_dec(area, g_el.area);
+    phase = g_el.s.phase; flags = g_el.s.flags; tier = g_el.s.tier; challenger = g_el.s.challenger;
+    el_dec(players, g_el.s.players); el_dec(area, g_el.s.area);
     ReleaseSRWLockShared(&g_el_lock);
 
     st.corner.text = (flags & EL_FLAG_ELIMINATED) ? "ELIMINATED" : "ELIMINATOR";
@@ -128,7 +132,7 @@ static void eliminator_hud_update(void)
     case EL_PHASE_WAITING:     st.rows[3].value = "Waiting";      break;
     case EL_PHASE_DROPPING:    st.rows[3].value = "Drop";         break;
     case EL_PHASE_ACTIVE:      st.rows[3].value = "Active";       break;
-    case EL_PHASE_HEADTOHEAD:  st.rows[3].value = "Head-to-head"; break;
+    case EL_PHASE_FINAL:       st.rows[3].value = "Final race";   break;
     case EL_PHASE_FINISHED:    st.rows[3].value = "Finished";     break;
     default:                   st.rows[3].value = "-";            break;
     }
@@ -279,9 +283,9 @@ static DWORD WINAPI eliminator_worker(void *unused)
     for (;;) {
         int length, n, drained = 0;
         ULONGLONG current_generation, now = GetTickCount64();
-        unsigned char address[28], epoch[16], car = 0, phase, players, area, flags, tier, challenger;
-        unsigned cmd, arg0, arg1, count;
-        el_drop drops[EL_DROP_MAX];
+        unsigned char address[28], epoch[16], car = 0;
+        unsigned cmd, arg0, arg1;
+        el_state got;
         int want_cmd;
 
         if (!g_el_enabled) break;
@@ -311,14 +315,10 @@ static DWORD WINAPI eliminator_worker(void *unused)
             n = receive(s, (char *)packet, sizeof packet, 0, (struct sockaddr *)&src, &from);
             if (n <= 0) break;
             drained++;
-            if (el_response(packet, (unsigned)n, g_ticket_key, g_xuid, seq, received, epoch,
-                            &phase, &players, &area, &flags, &tier, &challenger, drops, &count)) {
+            if (el_response(packet, (unsigned)n, g_ticket_key, g_xuid, seq, received, epoch, &got)) {
                 received = seq;
                 AcquireSRWLockExclusive(&g_el_lock);
-                g_el.phase = phase; g_el.players = players; g_el.area = area; g_el.flags = flags;
-                g_el.tier = tier; g_el.challenger = challenger;
-                g_el.count = count;
-                { unsigned i; for (i = 0; i < count && i < EL_DROP_MAX; i++) g_el.drops[i] = drops[i]; }
+                g_el.s = got;
                 g_el.response_at = now;
                 ReleaseSRWLockExclusive(&g_el_lock);
                 eliminator_hud_update();
@@ -352,11 +352,11 @@ static DWORD WINAPI eliminator_worker(void *unused)
  * detour (cag_detour), one hook for both. TODO-RE: the camera manager, how CCamAnimPlayer instances
  * are created/positioned/released, and a spectate follow provider. */
 
-/* ---- car drops: pickup detection (groundwork) -------------------------------------------------
- * TODO-RE: the local player's car + position address; the drop list already arrives in g_el. When
- * the position is known, poll it here (read_game_memory is thread-safe) and, on entering a drop's
- * radius, call eliminator_command(EL_CMD_DROP_CLAIM, drop->id, 0). Spawning the pickup in the world
- * is the other net-new piece (server + shim object path). */
+/* ---- car drops --------------------------------------------------------------------------------
+ * The server takes a drop for a car within 15 m of it (Eliminator.pickups), from the positions it
+ * relays, so there is no pickup detection here; EL_CMD_DROP_CLAIM stays for a client that knows
+ * better and is checked against the car's position. Showing a drop in the world (a marker or an
+ * object) is the net-new piece. */
 
 /* ---- install --------------------------------------------------------------------------------- */
 

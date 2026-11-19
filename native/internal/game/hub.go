@@ -248,6 +248,7 @@ func (h *Hub) WorldFor(lobbyType int, name string) *World {
 	// Players are sent there with the control message "assign <xuid> elim-...", like a private Free Roam.
 	if lobbyType == LobbyTypeFreeRoam && strings.HasPrefix(name, ElimWorldPrefix) {
 		w.El = NewEliminator(w.Rng) // only such a world has one, so only it answers the Eliminator side channel
+		w.El.Nodes = h.roadNodes()
 		w.Logf("eliminator: this Free Roam world hosts a match (its name starts with %s)", ElimWorldPrefix)
 	}
 	if w.Roadtrip {

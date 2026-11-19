@@ -23,15 +23,14 @@ static unsigned read_hex(const char *path,unsigned char *out,unsigned max)
 static void resign(unsigned char *data,unsigned n) {hmac_sha256(g_key,32,data,n-EL_MAC,data+n-EL_MAC);}
 
 /* el_response with this test's key, xuid and epoch; sent = received + 1 = SEQ unless given. */
-static int accepts(const unsigned char *data,unsigned n,unsigned long long sent,unsigned long long received,
-                   unsigned char *v,el_drop *drops,unsigned *count)
+static int accepts(const unsigned char *data,unsigned n,unsigned long long sent,unsigned long long received,el_state *st)
 {
-    return el_response(data,n,g_key,XUID,sent,received,g_epoch,v,v+1,v+2,v+3,v+4,v+5,drops,count);
+    return el_response(data,n,g_key,XUID,sent,received,g_epoch,st);
 }
 
 int main(int argc,char **argv)
 {
-    unsigned char request[EL_REQUEST],reply[EL_LIMIT],bad[EL_LIMIT],v[6]; el_drop drops[EL_DROP_MAX]; unsigned i,n,count=0;
+    unsigned char request[EL_REQUEST],reply[EL_LIMIT],bad[EL_LIMIT]; el_state st; unsigned i,n;
     for(i=0;i<32;i++) g_key[i]=(unsigned char)i;
     el_request(request,g_key,XUID,SEQ,g_epoch,3,EL_CMD_DROP_CLAIM,7,0);
     if(argc==2 && !strcmp(argv[1],"--vector")) {
@@ -42,22 +41,29 @@ int main(int argc,char **argv)
     assert(argc==3 && !strcmp(argv[1],"--reply"));
     n=read_hex(argv[2],reply,sizeof reply);
 
-    /* the server's reply: active, 2 players, area 2, shrinking + joined, tier 3 (A), challenged by owner 2, two drops */
-    assert(accepts(reply,n,SEQ,SEQ-1,v,drops,&count));
-    assert(v[0]==EL_PHASE_ACTIVE && v[1]==2 && v[2]==2 && v[3]==(EL_FLAG_AREA_SHRINKING|EL_FLAG_JOINED) && v[4]==3 && v[5]==2);
-    assert(count==2 && drops[0].id==1 && drops[0].cls==4 && drops[0].x==100.5f && drops[0].z==-200.25f);
-    assert(drops[1].id==2 && drops[1].cls==0 && drops[1].x==-1.0f && drops[1].z==2.0f);
+    /* the server's reply (TestEliminatorWireVectors): active, 2 players, 2 shrinks done, shrinking + joined; tier 3 (A), health 40, racing
+     * owner 2 head-to-head to (1500.5, -2200.25): 900 m to go, the rival 950 m, 95 s left, the next shrink in 30 s; two drops */
+    assert(accepts(reply,n,SEQ,SEQ-1,&st));
+    assert(st.phase==EL_PHASE_ACTIVE && st.players==2 && st.area==2 && st.flags==(EL_FLAG_AREA_SHRINKING|EL_FLAG_JOINED));
+    assert(st.tier==3 && st.challenger==0 && st.opponent==2 && st.health==40 && st.out==EL_OUT_NONE && st.race==EL_RACE_HEAD_TO_HEAD);
+    assert(st.mine_m==900 && st.rival_m==950 && st.race_s==95 && st.next_s==30 && st.place==0 && st.winner==0);
+    assert(st.dest_x==1500.5f && st.dest_z==-2200.25f);
+    assert(st.count==2 && st.drops[0].id==1 && st.drops[0].cls==4 && st.drops[0].x==100.5f && st.drops[0].z==-200.25f);
+    assert(st.drops[1].id==2 && st.drops[1].cls==0 && st.drops[1].x==-1.0f && st.drops[1].z==2.0f);
 
     /* refused: the request's length field in a longer reply (the fault this test is for), an answer already taken, one to a request not sent yet,
      * one cut short, a wrong signature, a request sent back */
     memcpy(bad,reply,n); bad[9]=EL_REQUEST; resign(bad,n);
-    assert(!accepts(bad,n,SEQ,SEQ-1,v,drops,&count));
-    assert(!accepts(reply,n,SEQ,SEQ,v,drops,&count));
-    assert(!accepts(reply,n,SEQ-1,SEQ-2,v,drops,&count));
-    assert(!accepts(reply,n-1,SEQ,SEQ-1,v,drops,&count));
+    assert(!accepts(bad,n,SEQ,SEQ-1,&st));
+    assert(!accepts(reply,n,SEQ,SEQ,&st));
+    assert(!accepts(reply,n,SEQ-1,SEQ-2,&st));
+    assert(!accepts(reply,n-1,SEQ,SEQ-1,&st));
     memcpy(bad,reply,n); bad[n-1]^=1;
-    assert(!accepts(bad,n,SEQ,SEQ-1,v,drops,&count));
-    assert(!accepts(request,EL_REQUEST,SEQ,SEQ-1,v,drops,&count));
+    assert(!accepts(bad,n,SEQ,SEQ-1,&st));
+    assert(!accepts(request,EL_REQUEST,SEQ,SEQ-1,&st));
+    /* and a block whose health is past 63 */
+    memcpy(bad,reply,n); bad[EL_BASE+3]=64; resign(bad,n);
+    assert(!accepts(bad,n,SEQ,SEQ-1,&st));
     printf("eliminator wire: ok\n");
     return 0;
 }

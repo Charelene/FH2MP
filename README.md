@@ -192,6 +192,10 @@ This project is **AI-assisted**. If that makes you close the tab, fair enough. I
 - **[NitroSystem](https://github.com/qiangqiang101/FH2-NitroSystem)** by qiangqiang101 (optional): nitro, switched off by FH2MP where it
   isn't allowed online through its own off switch.
 - **[Underglow](https://github.com/qiangqiang101/FH2-Underglow)** by qiangqiang101 (optional): underglow, shown to the other players online.
+- **Eliminator groundwork** by Trinculo54: the mode's first server state machine, its side channel and the HUD and pad chords on the
+  FH2 Mod Platform's preview layers, which the Eliminator's referee is built on.
+- **[FH2_DynMap](https://github.com/suderek22/FH2_DynMap)** by suderek22: the layout of the game's road network file, which the
+  Eliminator reads from your own game files to send its races to real roads.
 
 ## License
 
