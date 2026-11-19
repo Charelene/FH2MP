@@ -274,7 +274,39 @@ func (e *Eliminator) nearestNode(x, z float64) (navgraph.Node, bool) {
 	return best, len(e.Nodes) > 0
 }
 
-// drop starts the match: the area is centred on the road node nearest the joined cars' middle and its first radius takes them all in.
+// elimCentreRoads is how many paved nodes the final area must hold around the centre, so the final race has somewhere to go (at the map's
+// east edge, Montellino, the node nearest the cars had too few: no final race could start).
+const elimCentreRoads = 25
+
+// centreNode is the paved node nearest x, z with at least elimCentreRoads paved nodes within the last area's radius; the nearest node when
+// none of the 200 nearest has; ok false without a node table.
+func (e *Eliminator) centreNode(x, z float64) (navgraph.Node, bool) {
+	if len(e.Nodes) == 0 {
+		return navgraph.Node{}, false
+	}
+	order := make([]int, len(e.Nodes))
+	for i := range order {
+		order[i] = i
+	}
+	d := func(i int) float64 { return math.Hypot(float64(e.Nodes[i].X)-x, float64(e.Nodes[i].Z)-z) }
+	sort.Slice(order, func(a, b int) bool { return d(order[a]) < d(order[b]) })
+	last := e.tune.Radii[len(e.tune.Radii)-1]
+	for _, i := range order[:min(200, len(order))] {
+		c, n := e.Nodes[i], 0
+		for _, o := range e.Nodes {
+			if math.Hypot(float64(o.X-c.X), float64(o.Z-c.Z)) <= last-100 {
+				n++
+			}
+		}
+		if n >= elimCentreRoads {
+			return c, true
+		}
+	}
+	return e.Nodes[order[0]], true
+}
+
+// drop starts the match: the area is centred on the road node nearest the joined cars' middle that has roads around it for the final race,
+// and its first radius takes every car in.
 func (e *Eliminator) drop(now float64) {
 	var sx, sz float64
 	n := 0
@@ -291,7 +323,7 @@ func (e *Eliminator) drop(now float64) {
 		}
 		e.Centre = [2]float64{sx / float64(len(e.Nodes)), sz / float64(len(e.Nodes))}
 	}
-	if nd, ok := e.nearestNode(e.Centre[0], e.Centre[1]); ok {
+	if nd, ok := e.centreNode(e.Centre[0], e.Centre[1]); ok {
 		e.Centre = [2]float64{float64(nd.X), float64(nd.Z)}
 	}
 	e.radius0 = e.tune.Radii[0]
@@ -404,11 +436,13 @@ func (e *Eliminator) eliminate(p *EliminatorPlayer, why int, now float64, detail
 	e.emit(diag.Info, "owner %d is out in place %d: %s (%s); %d still in", p.Owner, p.Place, elimOutNames[why], detail, e.remaining())
 }
 
-// pickDestination is a paved node inside the area, as far from each racer (straight line) as the others are, between DuelMinM and DuelMaxM
-// from their middle: 400 random nodes are looked at and the fairest kept. ok false without a node table or a node that fits.
-func (e *Eliminator) pickDestination(at [][3]float64, now float64) (navgraph.Node, float64, bool) {
+// pickDestination is a paved node inside the area, as near equally far from each racer (straight line) as the area allows, between lo and hi
+// from their middle (DuelMinM..DuelMaxM, narrower in a small area): every paved node inside the area is looked at, and one of the fairest (within
+// 25 m of the best spread) is taken at random. When none lies in the band, the fairest node inside the area at least 150 m from the cars' middle.
+// ok false without a node table or any node that fits.
+func (e *Eliminator) pickDestination(at [][3]float64, now float64) (nd navgraph.Node, spread, lo, hi float64, ok bool) {
 	if len(e.Nodes) == 0 || len(at) == 0 {
-		return navgraph.Node{}, 0, false
+		return navgraph.Node{}, 0, 0, 0, false
 	}
 	var mx, mz float64
 	for _, p := range at {
@@ -420,28 +454,52 @@ func (e *Eliminator) pickDestination(at [][3]float64, now float64) (navgraph.Nod
 		r = math.Min(r, e.tune.Radii[e.Area+1]) // inside the area it is shrinking to, so the destination stays in it
 	}
 	// the band shrinks with the area: a final area of 500 m has no node 800 m from the cars
-	lo := math.Min(e.tune.DuelMinM, 0.5*r)
-	hi := math.Max(lo+200, math.Min(e.tune.DuelMaxM, 2*r))
-	best, bestSpread, found := navgraph.Node{}, math.Inf(1), false
-	for i := 0; i < 400; i++ {
-		nd := e.Nodes[e.rng.Intn(len(e.Nodes))]
-		x, z := float64(nd.X), float64(nd.Z)
-		if math.Hypot(x-e.Centre[0], z-e.Centre[1]) > r-100 {
-			continue
-		}
-		if d := math.Hypot(x-mx, z-mz); d < lo || d > hi {
-			continue
-		}
-		lo, hi := math.Inf(1), 0.0
+	lo = math.Min(e.tune.DuelMinM, 0.5*r)
+	hi = math.Max(lo+200, math.Min(e.tune.DuelMaxM, 2*r))
+	spreadOf := func(x, z float64) float64 {
+		near, far := math.Inf(1), 0.0
 		for _, p := range at {
 			d := flat(p, x, z)
-			lo, hi = math.Min(lo, d), math.Max(hi, d)
+			near, far = math.Min(near, d), math.Max(far, d)
 		}
-		if hi-lo < bestSpread {
-			best, bestSpread, found = nd, hi-lo, true
-		}
+		return far - near
 	}
-	return best, bestSpread, found
+	pick := func(minD, maxD float64) (navgraph.Node, float64, bool) {
+		type cand struct {
+			n      navgraph.Node
+			spread float64
+		}
+		var cs []cand
+		best := math.Inf(1)
+		for _, n := range e.Nodes {
+			x, z := float64(n.X), float64(n.Z)
+			if math.Hypot(x-e.Centre[0], z-e.Centre[1]) > r-100 {
+				continue
+			}
+			if d := math.Hypot(x-mx, z-mz); d < minD || d > maxD {
+				continue
+			}
+			s := spreadOf(x, z)
+			cs = append(cs, cand{n, s})
+			best = math.Min(best, s)
+		}
+		var fair []cand
+		for _, c := range cs {
+			if c.spread <= best+25 {
+				fair = append(fair, c)
+			}
+		}
+		if len(fair) == 0 {
+			return navgraph.Node{}, 0, false
+		}
+		c := fair[e.rng.Intn(len(fair))]
+		return c.n, c.spread, true
+	}
+	if nd, spread, ok = pick(lo, hi); ok {
+		return nd, spread, lo, hi, true
+	}
+	nd, spread, ok = pick(150, math.Inf(1))
+	return nd, spread, lo, hi, ok
 }
 
 // startDuel sends racers to a destination: a head-to-head of two, or the final race. False when the racers' cars or a destination cannot
@@ -456,9 +514,9 @@ func (e *Eliminator) startDuel(racers []int, final bool, now float64) bool {
 		}
 		at = append(at, p)
 	}
-	nd, spread, ok := e.pickDestination(at, now)
+	nd, spread, lo, hi, ok := e.pickDestination(at, now)
 	if !ok {
-		e.emit(diag.Warn, "race of owners %v not started: no paved road node inside the area (%.0f m) %.0f..%.0f m from them (%d nodes in the table)", racers, e.Radius(now), e.tune.DuelMinM, e.tune.DuelMaxM, len(e.Nodes))
+		e.emit(diag.Warn, "race of owners %v not started: no paved road node inside the area (%.0f m) and at least 150 m from them (wanted %.0f..%.0f m; %d nodes in the table)", racers, e.Radius(now), lo, hi, len(e.Nodes))
 		return false
 	}
 	far := 0.0

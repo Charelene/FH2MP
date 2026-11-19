@@ -481,3 +481,42 @@ func TestEliminatorRoadNodeTable(t *testing.T) {
 		t.Fatalf("nodes %+v, want the two paved ones (ids 1 and 7)", got)
 	}
 }
+
+// The area is centred where the final race has roads to go to: with the cars on a lone road and the roads 1.5 km away, the centre is on
+// those roads, and a final race in the last, 500 m area finds a destination. (Near the map's east edge the node nearest the cars had too
+// few roads around it and no final race could start.)
+func TestEliminatorCentreHasRoadsForTheFinal(t *testing.T) {
+	elimRules(t)
+	e := NewEliminator(pyrand.New(5))
+	e.Nodes = []navgraph.Node{{ID: 1, X: 0, Z: 0, Class: navgraph.ClassB}}
+	id := int32(2)
+	for x := 1500; x <= 2500; x += 50 {
+		for z := -500; z <= 500; z += 50 {
+			e.Nodes = append(e.Nodes, navgraph.Node{ID: id, X: float32(x), Z: float32(z), Class: navgraph.ClassB})
+			id++
+		}
+	}
+	pos := map[int][3]float64{1: {0, 0, 0}, 2: {30, 0, 0}, 3: {0, 0, 30}}
+	for o := 1; o <= 3; o++ {
+		e.Handle(ElimCmdJoin, 0, 0, &Peer{Owner: o}, 0)
+	}
+	now := 0.0
+	for e.Phase != ElimPhaseActive && now < 60 {
+		now += 0.5
+		e.Tick(now, pos)
+	}
+	if e.Centre[0] < 1500 || e.Centre[0] > 2500 {
+		t.Fatalf("the area is centred at %v, not on the roads around x 1500..2500", e.Centre)
+	}
+	for o := 1; o <= 3; o++ {
+		pos[o] = [3]float64{e.Centre[0] + float64(o)*10, 0, e.Centre[1]}
+	}
+	e.Area = len(e.tune.Radii) - 1
+	if !e.startDuel([]int{1, 2, 3}, true, now) {
+		t.Fatalf("no final race destination in the last area; events:\n%v", e.Events)
+	}
+	d := e.Players[1].Duel
+	if c := flat([3]float64{e.Centre[0], 0, e.Centre[1]}, float64(d.Node.X), float64(d.Node.Z)); c > 500 {
+		t.Errorf("final race destination %.0f m from the centre, outside the 500 m area", c)
+	}
+}
