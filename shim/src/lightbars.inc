@@ -46,6 +46,7 @@ static struct {
     unsigned char flags[256];                    /* owner -> MODS_ADDON_* of the newest fresh reply */
     unsigned char shown[256];                    /* owner -> 1 + whether its bar was last driven lit, 0 never (for the log) */
     unsigned known;                              /* other players' cars with a fresh prediction at the last lb_map */
+    ULONG_PTR local_pres;                        /* this player's car's presentation at the last lb_map (for lb_dump) */
     /* the state line (every LB_STATE_MS when it changed): light updates seen, of other players' cars, of those with bar lights */
     ULONGLONG state_at;
     unsigned calls, remote, barred, last[5];
@@ -129,6 +130,64 @@ static int lb_has_bar(const unsigned char *pres)
     return 0;
 }
 
+/* Once per car (at most LB_DUMPS): what its light instances are, for a car the bar check refused or this player's own: how many, how many of
+ * the bar's two types, and the first such light's beam preset (range, colour) as the check reads it. */
+#define LB_DUMPS 6
+static void lb_dump(const unsigned char *pres, const char *whose)
+{
+    static ULONG_PTR done[LB_DUMPS];
+    static int n;
+    unsigned char *context = NULL, *asset = NULL;
+    ULONG_PTR manager = 0, beams = 0;
+    ugr_vec inst, map, rec, pre;
+    SIZE_T ninst = 0, nmap = 0, nrec = 0, npre = 0, i;
+    unsigned a = 0, b = 0, shown = 0;
+    int k;
+    for (k = 0; k < n; k++) if (done[k] == (ULONG_PTR)pres) return;
+    if (n == LB_DUMPS) return;
+    done[n++] = (ULONG_PTR)pres;
+    log_begin();
+    log_raw("lightbars: ");
+    log_raw(whose);
+    log_raw(" car's lights:");
+    if (!read_game_memory(pres + UGR_PRES_CONTEXT, &context, 8) || !context || !read_game_memory(context + UGR_CONTEXT_MANAGER, &manager, 8) || !manager ||
+        !read_game_memory((void *)(manager + UGR_MGR_BEAMS), &beams, 8) || !beams || !read_game_memory(pres + UGR_PRES_ASSET, &asset, 8) || !asset) {
+        log_raw(" the presentation's context, manager or asset cannot be read\n");
+        return;
+    }
+    if (!ugr_read_vec((ULONG_PTR)asset + UGR_ASSET_INSTANCES, 8, 512, &inst, &ninst)) { log_raw(" the instance list cannot be read\n"); return; }
+    ugr_read_vec(manager + UGR_MGR_MAPPING, UGR_MAPPING, UGR_MAX_RECORDS, &map, &nmap);
+    ugr_read_vec(beams, UGR_RECORD, UGR_MAX_RECORDS, &rec, &nrec);
+    ugr_read_vec(beams + UGR_PRESET_POOL, UGR_PRESET, UGR_MAX_RECORDS, &pre, &npre);
+    for (i = 0; i < ninst; i++) {
+        unsigned char *instance = NULL, data[0x54];
+        unsigned short type;
+        if (!read_game_memory((void *)(inst.begin + i * 8), &instance, 8) || !instance || !read_game_memory(instance, data, sizeof data)) continue;
+        mem_copy(&type, data + 4, 2);
+        a += type == LB_TYPE_A;
+        b += type == LB_TYPE_B;
+        if ((type == LB_TYPE_A || type == LB_TYPE_B) && shown < 2) {
+            unsigned handle, beam = 0xffffffffu, preset = 0xffffffffu;
+            float rgb[3] = {0, 0, 0}, range = 0;
+            shown++;
+            mem_copy(&handle, data + 0x50, 4);
+            if (handle < nmap) read_game_memory((void *)(map.begin + (ULONG_PTR)handle * UGR_MAPPING), &beam, 4);
+            if (beam < nrec) read_game_memory((void *)(rec.begin + (ULONG_PTR)beam * UGR_RECORD + UGR_REC_PRESET), &preset, 4);
+            if (preset < npre) {
+                read_game_memory((void *)(pre.begin + (ULONG_PTR)preset * UGR_PRESET + UGR_PRE_RGB), rgb, 12);
+                read_game_memory((void *)(pre.begin + (ULONG_PTR)preset * UGR_PRESET + UGR_PRE_RANGE), &range, 4);
+            }
+            log_raw(" [type "); log_dec(type); log_raw(" handle "); log_dec(handle); log_raw(" of "); log_dec((unsigned long)nmap);
+            log_raw(", beam "); log_dec(beam); log_raw(" of "); log_dec((unsigned long)nrec);
+            log_raw(", preset "); log_dec(preset); log_raw(" of "); log_dec((unsigned long)npre);
+            log_raw(", range x10000 "); log_dec((unsigned long)(range * 10000.0f));
+            log_raw(", rgb x1000 "); log_dec((unsigned long)(rgb[0] * 1000.0f)); log_raw("/"); log_dec((unsigned long)(rgb[1] * 1000.0f));
+            log_raw("/"); log_dec((unsigned long)(rgb[2] * 1000.0f)); log_raw("]");
+        }
+    }
+    log_raw(" "); log_dec((unsigned long)ninst); log_raw(" instances, "); log_dec(a); log_raw(" of type 49, "); log_dec(b); log_raw(" of type 50\n");
+}
+
 /* Other players' cars and their owners' flags, again (lock held). */
 static void lb_map(ULONGLONG now)
 {
@@ -139,6 +198,10 @@ static void lb_map(ULONGLONG now)
     int m = 0, j;
     if (!TryAcquireSRWLockShared(&g_light_lock)) return;   /* the next frame looks again */
     for (i = 0; i < 32; i++) cars[i] = g_light_cars[i];
+    {
+        void *local = g_light.local_hint;
+        g_lb.local_pres = local ? (ULONG_PTR)car_presentation(g_lb_img, local) : 0;
+    }
     ReleaseSRWLockShared(&g_light_lock);
     g_lb.mapped = now;
     for (i = 0; i < 32 && m < LB_CARS; i++) {
@@ -191,12 +254,14 @@ static void lb_check(FH2Context *ctx, void *user)
         g_lb.state_at = now;
         g_lb.calls = g_lb.remote = g_lb.barred = 0;
     }
+    if (pres == g_lb.local_pres && now - g_lb.mapped < LB_MAP_MS && g_lb.state_at && now - g_lb.state_at > 5000) lb_dump((const unsigned char *)pres, "this player's");
     for (i = 0; i < g_lb.n && g_lb.car[i].pres != pres; i++) {}
     if (i == g_lb.n) { ReleaseSRWLockExclusive(&g_lb_lock); return; }        /* this player's car, an AI car: the DLL's */
     g_lb.remote++;
     if (g_lb.car[i].bar < 0 || now - g_lb.car[i].scanned >= LB_SCAN_MS) {
         g_lb.car[i].bar = (signed char)lb_has_bar((const unsigned char *)pres);
         g_lb.car[i].scanned = now;
+        if (!g_lb.car[i].bar) lb_dump((const unsigned char *)pres, "another player's");
     }
     if (!g_lb.car[i].bar) { ReleaseSRWLockExclusive(&g_lb_lock); return; }
     g_lb.barred++;
