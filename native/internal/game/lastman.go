@@ -2,6 +2,7 @@ package game
 
 import (
 	"fmt"
+	"math"
 	"sort"
 
 	"fh2mp/internal/bits"
@@ -23,6 +24,8 @@ const (
 	lastManCycleSeconds = 30.0
 	// lastManKeep is how many racers are left when the eliminations stop.
 	lastManKeep = 2
+	// lastManEndCounter is the game's own "race ends in" count after the first racer finished the final lap, in seconds.
+	lastManEndCounter = 3.0
 	// lastManFinishWait is how long after the winner's lap the race waits for the game to finish a racer by itself before it ends the race here.
 	lastManFinishWait = 20.0
 	// lastManMaxSeconds ends a race that never ends by itself (a racer that stopped driving).
@@ -196,6 +199,11 @@ func (w *World) modeOptions(size int, payload bits.Int) (int, bits.Int, error) {
 		if !hasTeams || teams != 2 {
 			if size, payload, err = gameopts.SetVar(size, payload, gameopts.NumTeamsID, 2); err != nil {
 				return 0, nil, err
+			}
+		}
+		if w.lmFinalLaps > 0 { // the final lap: after the first finisher the game counts down a few seconds, not its default [guess: the game reads it when the first racer finishes]
+			if s2, p2, err := gameopts.SetVar(size, payload, gameopts.EndRaceCounterID, uint64(math.Float32bits(lastManEndCounter))); err == nil {
+				size, payload = s2, p2
 			}
 		}
 		return size, payload, nil

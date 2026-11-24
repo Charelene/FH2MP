@@ -97,6 +97,7 @@ static void lmh_on_state(const lms_state_t *s, ULONGLONG now)
 {
     g_lmh_state = *s;
     InterlockedExchange(&g_lml_laps, s->phase >= 3 ? (LONG)s->tenths : 0);      /* the final lap count rides in the field of the cycle clock (lmtoast.go lmState) */
+    InterlockedExchange(&g_lml_active, 1);
     g_lmh_at = now;
     g_lmh_have = 1;
 }
@@ -108,8 +109,9 @@ static void lmh_tick(ULONGLONG now)
     unsigned mask, age;
     uint32_t status;
 
-    if (g_lml_laps && (!g_lmh_have || now - g_lmh_at > LMH_SILENT_MS)) {
+    if ((g_lml_laps || g_lml_active) && (!g_lmh_have || now - g_lmh_at > LMH_SILENT_MS)) {
         InterlockedExchange(&g_lml_laps, 0);                        /* the server stopped saying it: the game's own lap count again */
+        InterlockedExchange(&g_lml_active, 0);
     }
     if (!g_lmh) {
         return;

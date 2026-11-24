@@ -52,3 +52,49 @@ static int patch_lms_laps(void)
     log_raw("hook: lms-laps: Last Man Standing's final lap goes into the game's laps end condition (game+0x9a1780)\n");
     return 1;
 }
+
+/* The game's own lap counter says "lap/10" for the whole race, which means nothing here (the user, 2026-11-24: "why 10, why is it even visible"). While
+ * the server runs Last Man Standing the counter's two texts, the current lap and the total, come back empty: CNumLapsEndCondition::GetProgressDisplayText
+ * (game+0x99d780) and GetTotalDisplayText (+0x99d960) return the empty string object (`*out = 0`) the way the game's own early returns do [C: decompile]. */
+#define LML_PROGRESS_RVA 0x99d780u
+#define LML_TOTAL_RVA 0x99d960u
+typedef void **(*lml_text_fn)(void *self, void **out, void *a3, void *a4);
+static lml_text_fn g_lml_progress_orig, g_lml_total_orig;
+static volatile LONG g_lml_active;        /* the server runs Last Man Standing for this game */
+
+static void **lml_progress(void *self, void **out, void *a3, void *a4)
+{
+    if (g_lml_active) {
+        *out = NULL;
+        return out;
+    }
+    return g_lml_progress_orig(self, out, a3, a4);
+}
+
+static void **lml_total(void *self, void **out, void *a3, void *a4)
+{
+    if (g_lml_active) {
+        *out = NULL;
+        return out;
+    }
+    return g_lml_total_orig(self, out, a3, a4);
+}
+
+static int patch_lms_counter(void)
+{
+    static const unsigned char progress[16] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57};
+    static const unsigned char total[16] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x30, 0x80, 0x79, 0x10, 0x00, 0x48, 0x8b, 0xda, 0xc7, 0x44, 0x24};
+    unsigned char *img = find_fh2_image();
+
+    if (!img || !code_is("lms-laps", "CNumLapsEndCondition progress text", img, LML_PROGRESS_RVA, progress, sizeof progress) ||
+        !code_is("lms-laps", "CNumLapsEndCondition total text", img, LML_TOTAL_RVA, total, sizeof total)) {
+        return 0;
+    }
+    if (!plat_hook("lms-laps: lap counter text", img + LML_PROGRESS_RVA, (void *)lml_progress, (void **)&g_lml_progress_orig) ||
+        !plat_hook("lms-laps: lap total text", img + LML_TOTAL_RVA, (void *)lml_total, (void **)&g_lml_total_orig)) {
+        return 0;
+    }
+    log_begin();
+    log_raw("hook: lms-laps: the game's lap counter text is empty while Last Man Standing runs (game+0x99d780, +0x99d960)\n");
+    return 1;
+}

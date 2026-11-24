@@ -59,18 +59,8 @@ static void lmh_view(const lms_state_t *s, unsigned age_ms, lmh_view_t *v)
             v->ring = 1;
         }
         break;
-    case 3:
-        lmh_put(v->t0, "FINAL");
+    default:                   /* the final lap and the end say nothing: the race is on, then it finishes */
         break;
-    default:
-        lmh_put(v->t0, "RACE OVER");
-        break;
-    }
-    if (s->place) {
-        d = lmh_put(v->chip, "POS ");
-        d = lmh_uint(d, s->place);
-        *d++ = '/';
-        lmh_uint(d, s->in);
     }
 }
 #endif

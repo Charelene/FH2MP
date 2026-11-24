@@ -500,13 +500,13 @@ int main(int argc, char **argv)
         lmh_view_t v;
         lms_state_t warm = {1, 0, 3, 5, 0}, cycle = {2, 0, 2, 5, 300}, last = {2, 2, 5, 5, 85}, out = {2, 1, 5, 4, 120}, duel = {3, 0, 1, 2, 0}, over = {4, 0, 1, 2, 0};
         lmh_view(&warm, 0, &v);
-        CHECK(v.shown && !v.alert && !strcmp(v.t0, "WARMUP LAP") && !v.t1[0] && !strcmp(v.chip, "POS 3/5") && !v.ring);
+        CHECK(v.shown && !v.alert && !strcmp(v.t0, "WARMUP LAP") && !v.t1[0] && !v.chip[0] && !v.ring);
         lmh_view(&cycle, 0, &v);
-        CHECK(v.shown && !v.alert && !strcmp(v.t0, "0:30") && !v.t1[0] && !strcmp(v.chip, "POS 2/5") && !v.ring);
+        CHECK(v.shown && !v.alert && !strcmp(v.t0, "0:30") && !v.t1[0] && !v.chip[0] && !v.ring);
         lmh_view(&cycle, 1200, &v);                                            /* the countdown runs on from when the state came */
         CHECK(!strcmp(v.t0, "0:29"));
         lmh_view(&last, 0, &v);                                                /* last place, 8.5 s left: red, the ring is up */
-        CHECK(v.alert && !strcmp(v.t0, "0:09") && !v.t1[0] && v.ring && !strcmp(v.big, "8.5") && !strcmp(v.chip, "POS 5/5"));
+        CHECK(v.alert && !strcmp(v.t0, "0:09") && !v.t1[0] && v.ring && !strcmp(v.big, "8.5"));
         last.tenths = 20; lmh_view(&last, 2000, &v);                                /* nothing left: no ring at 0 */
         CHECK(v.alert && !strcmp(v.t0, "0:00") && !v.ring);
         last.tenths = 250;
@@ -515,9 +515,9 @@ int main(int argc, char **argv)
         lmh_view(&out, 0, &v);
         CHECK(v.alert && !strcmp(v.t0, "ELIMINATED") && !v.t1[0] && !v.chip[0] && !v.ring);
         lmh_view(&duel, 0, &v);
-        CHECK(!v.alert && !strcmp(v.t0, "FINAL") && !v.t1[0] && !strcmp(v.chip, "POS 1/2"));
+        CHECK(v.shown && !v.alert && !v.t0[0] && !v.t1[0] && !v.chip[0]);          /* the final lap says nothing */
         lmh_view(&over, 0, &v);
-        CHECK(!strcmp(v.t0, "RACE OVER"));
+        CHECK(v.shown && !v.t0[0]);
         lmh_view(&cycle, LMH_SILENT_MS + 1, &v);                               /* silence: nothing shown */
         CHECK(!v.shown);
         lmh_view(NULL, 0, &v);

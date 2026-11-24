@@ -488,3 +488,23 @@ func TestLastManState(t *testing.T) {
 		t.Fatalf("the state datagram is wrong: % x", pkt)
 	}
 }
+
+// The final lap: the options carry the final lap count and a short end counter, so the game's own countdown after the first finisher is a few seconds.
+func TestLastManFinalOptionsCarryTheEndCounter(t *testing.T) {
+	_, w, _ := lmRace(t, 2)
+	size, payload, err := gameopts.SetVar(0, nil, gameopts.NumLapsID, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.LastMan, w.lmFinalLaps = true, 3
+	size, payload, err = w.modeOptions(size, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if laps, ok, _ := gameopts.Var(size, payload, gameopts.NumLapsID); !ok || laps != 3 {
+		t.Fatalf("the options carry %d laps, want the final lap's 3", laps)
+	}
+	if c, ok, err := gameopts.EndRaceCounter(&gameopts.Options{Size: size, Payload: payload}); err != nil || !ok || c != lastManEndCounter {
+		t.Fatalf("end counter %v (set %v, err %v), want %v", c, ok, err, lastManEndCounter)
+	}
+}
