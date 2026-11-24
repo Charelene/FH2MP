@@ -919,6 +919,12 @@ func (w *World) ValidateEventCars() bool {
 	}
 	var wrong []*Peer
 	for _, q := range ev.People {
+		// A participant still in the event car select has not chosen its car yet: what its game last reported is the car it started with, and the shim puts the
+		// fixed class and PI of a car with swapped parts there only when the car is committed. The refusal is not final yet; it is judged after it leaves the
+		// select (EventPickJudgeSeconds, judgePicked). Judging it here dropped DebugFox 14 s before its car select ended (dev 2026-11-24 19:59:13).
+		if !ev.Begun && q.Connected && q.HasPlayerStatus && q.PlayerStatus == PlayerStatusCarSelect {
+			continue
+		}
 		if !w.EligibleForEvent(q, ev.CarRule) {
 			wrong = append(wrong, q)
 		}

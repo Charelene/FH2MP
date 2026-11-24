@@ -307,3 +307,37 @@ func TestLastManWinnerFinishingDoesNotHideTheSurvivorCount(t *testing.T) {
 		t.Fatal("the duel did not end")
 	}
 }
+
+// A participant still in the event car select is not judged when every participant has loaded: its car is not final (dev 2026-11-24 19:59:13: DebugFox was
+// dropped for the numbers of the garage car 14 s before its car select ended, where its shim would have reported the fixed class and PI).
+func TestValidateEventCarsLeavesAParticipantInTheCarSelect(t *testing.T) {
+	r := newLoadRig(t, 2)
+	w := r.w
+	cat := w.cat()
+	stock := int64(-1)
+	for id := range cat.KnownCars {
+		if _, blocked := cat.Blocked[id]; !blocked {
+			stock = int64(id)
+			break
+		}
+	}
+	if stock < 0 {
+		t.Skip("the catalog has no obtainable car")
+	}
+	ev := w.Event
+	ev.CarRule = &gameopts.Rule{Class: 3}
+	for _, p := range r.peers {
+		p.ModelID = i64p(stock)
+		p.Choices = &Choices{true, 3, 0.7}
+	}
+	picking := r.peers[1]
+	picking.Choices = &Choices{true, 4, 0.755} // the garage car's numbers: S1
+	picking.HasPlayerStatus, picking.PlayerStatus = true, PlayerStatusCarSelect
+	if !w.ValidateEventCars() || len(ev.People) != 2 {
+		t.Fatalf("a participant still in the car select was dropped: %d participant(s)", len(ev.People))
+	}
+	picking.PlayerStatus = 0 // it left the select with the same car
+	if w.ValidateEventCars() && len(ev.People) != 1 {
+		t.Fatalf("a participant out of the select with a car that does not fit stayed: %d participant(s)", len(ev.People))
+	}
+}
