@@ -19,7 +19,7 @@
 /* The canvas, 1920 x 1080: two cards on the lap counter's place (B0 the calm one, B1 the red one), each with the big line T0 and the small line T1.
  * Only what the platform's check lets through (docs/hud-layer-preview.md: Grid, local:FZMaterial, local:FZTextBlock, the game's own styles). */
 #define LMH_CARD(sw, colour) \
-    "<Grid HorizontalAlignment=\"Left\" VerticalAlignment=\"Top\" Margin=\"96,84,0,0\" Width=\"330\" Height=\"104\" " \
+    "<Grid HorizontalAlignment=\"Left\" VerticalAlignment=\"Top\" Margin=\"108,150,0,0\" Width=\"330\" Height=\"104\" " \
     "Visibility=\"{Binding " sw ", Converter={StaticResource A_FZBooleanToVisibilityConverter}}\">" \
     "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudMediumLarge}\" Text=\"{Binding T0}\" Color=\"" colour "\" " \
     "HorizontalAlignment=\"Left\" VerticalAlignment=\"Top\" Margin=\"0,14,0,0\" />" \

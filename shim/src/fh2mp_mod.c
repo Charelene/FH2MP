@@ -5890,9 +5890,13 @@ static DWORD WINAPI late_init(LPVOID unused)
             }
             if (GetEnvironmentVariableW(L"FH2MP_NO_LMSLAPS", env, 8) == 0) {
                 patch_lms_laps();
-                patch_lms_counter();
-                patch_lms_countdown();
-                patch_lms_progress();
+                /* hiding the game's lap counter and its end countdown does not work yet: blanking its texts left "/00:00.000 LAPS", skipping its update left
+                 * "00:00.000/00:00.000" (2026-11-24). They are off until FH2MP_LMS_HIDE_COUNTER=1 is set, for whoever takes it from here. */
+                if (GetEnvironmentVariableW(L"FH2MP_LMS_HIDE_COUNTER", env, 8) != 0) {
+                    patch_lms_counter();
+                    patch_lms_countdown();
+                    patch_lms_progress();
+                }
             }
             if (GetEnvironmentVariableW(L"FH2MP_NO_TUNEGATE", env, 8) == 0) {
                 patch_tune_gate();
