@@ -77,3 +77,58 @@ func eventoptsToastPacket(header []byte, t *lmToast) []byte {
 	copy(d[88:88+lmToastSubMax], t.Sub)
 	return d
 }
+
+// The Last Man Standing state, type 4 of FH2MPEO1, sent to every racer of the event after each reply: phase @52 (0 none, 1 warmup lap, 2 cycle, 3 final,
+// 4 over), flags @53 (bit 0 this racer is out, bit 1 it is in last place), place @54 and racers still in @55, seconds left of the cycle in tenths u16
+// @56, the signature at 58. The shim draws the HUD from it (shim/src/lms_hud.inc); silence hides the HUD.
+const (
+	eventoptsState = 58
+
+	lmFlagOut  = 1
+	lmFlagLast = 2
+)
+
+// lmState is what racer p's HUD shows now: phase, flags, place, racers in, tenths of a second left.
+func (w *World) lmState(p *Peer, now float64) (phase, flags, place, in byte, tenths uint16) {
+	ev := w.Event
+	if ev == nil || ev.LastMan == nil {
+		return
+	}
+	st := ev.LastMan
+	switch {
+	case st.EndAt != nil:
+		phase = 4
+	case st.Phase == lmWarmup:
+		phase = 1
+	case st.Phase == lmCycle:
+		phase = 2
+	default:
+		phase = 3
+	}
+	alive := w.lmAlive()
+	in = byte(len(alive))
+	pl, _ := w.lmPlace(p)
+	place = byte(pl)
+	if st.Out[p] {
+		flags |= lmFlagOut
+	} else if len(alive) > lastManKeep && st.Phase == lmCycle && w.lmLast(alive) == p {
+		flags |= lmFlagLast
+	}
+	if st.Phase == lmCycle && st.EndAt == nil {
+		if left := st.CycleAt - now; left > 0 {
+			tenths = uint16(left*10 + 0.5)
+		}
+	}
+	return
+}
+
+// eventoptsStatePacket is the type 4 datagram (without its signature) for the request header.
+func eventoptsStatePacket(header []byte, phase, flags, place, in byte, tenths uint16) []byte {
+	d := make([]byte, eventoptsState)
+	copy(d, header[:52])
+	d[19] = 4
+	binary.LittleEndian.PutUint16(d[9:], eventoptsState+32)
+	d[52], d[53], d[54], d[55] = phase, flags, place, in
+	binary.LittleEndian.PutUint16(d[56:], tenths)
+	return d
+}

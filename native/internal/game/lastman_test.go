@@ -447,3 +447,33 @@ func TestLastManPopUpDatagram(t *testing.T) {
 		t.Fatalf("a world that is not Last Man Standing sent a pop-up: %d datagrams", len(r.sock.sent)-before)
 	}
 }
+
+// The state each racer's HUD is drawn from: phase, out/last flags, place and racers still in, tenths of a second left of the cycle.
+func TestLastManState(t *testing.T) {
+	r, w, ev := lmRace(t, 3)
+	a, b, c := r.peers[0], r.peers[1], r.peers[2]
+	lmReport(ev, a, 0, 0.9)
+	lmReport(ev, b, 0, 0.8)
+	lmReport(ev, c, 0, 0.7)
+	t0 := r.clk.t
+	if phase, _, place, in, tenths := w.lmState(b, t0); phase != 1 || place != 2 || in != 3 || tenths != 0 {
+		t.Fatalf("warmup: phase %d place %d of %d, %d tenths", phase, place, in, tenths)
+	}
+	lmReport(ev, a, 1, 1.1)
+	w.CheckRaceEnd(t0 + 50)
+	phase, flags, place, in, tenths := w.lmState(c, t0+60)
+	if phase != 2 || flags != lmFlagLast || place != 3 || in != 3 || tenths != 200 {
+		t.Fatalf("cycle, last racer: phase %d flags %d place %d of %d, %d tenths", phase, flags, place, in, tenths)
+	}
+	if _, flags, _, _, _ := w.lmState(a, t0+60); flags != 0 {
+		t.Fatalf("the leader has flags %d", flags)
+	}
+	w.CheckRaceEnd(t0 + 50 + lastManCycleSeconds)
+	if phase, flags, place, in, _ := w.lmState(c, t0+81); phase != 3 || flags != lmFlagOut || place != 0 || in != 2 {
+		t.Fatalf("after the elimination: phase %d flags %d place %d of %d", phase, flags, place, in)
+	}
+	pkt := eventoptsStatePacket(make([]byte, 52), 2, 1, 3, 5, 123)
+	if len(pkt) != 58 || pkt[19] != 4 || pkt[52] != 2 || pkt[53] != 1 || pkt[54] != 3 || pkt[55] != 5 || pkt[56] != 123 || pkt[9] != 90 {
+		t.Fatalf("the state datagram is wrong: % x", pkt)
+	}
+}
