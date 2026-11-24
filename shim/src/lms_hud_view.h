@@ -13,6 +13,7 @@ typedef struct {
     char chip[24];               /* the corner chip: position among the racers still in */
     unsigned ring;               /* 1: the countdown in the middle is up (last place, the last seconds of the cycle) */
     char big[8];                 /* its number, as the game's own countdowns write it: 9.1 */
+    char pop[24];                /* a name to show on the elimination pop-up (the caller fills it, lms_hud.inc), "" none */
 } lmh_view_t;
 
 static char *lmh_put(char *d, const char *s) { while (*s) *d++ = *s++; *d = 0; return d; }
@@ -33,7 +34,7 @@ static void lmh_view(const lms_state_t *s, unsigned age_ms, lmh_view_t *v)
     int out, last;
     char *d;
 
-    v->shown = 0; v->alert = 0; v->t0[0] = 0; v->t1[0] = 0; v->chip[0] = 0; v->ring = 0; v->big[0] = 0;
+    v->shown = 0; v->alert = 0; v->t0[0] = 0; v->t1[0] = 0; v->chip[0] = 0; v->ring = 0; v->big[0] = 0; v->pop[0] = 0;
     if (!s || s->phase < 1 || s->phase > 4 || age_ms > LMH_SILENT_MS) return;
     v->shown = 1;
     out = (s->flags & 1) != 0;

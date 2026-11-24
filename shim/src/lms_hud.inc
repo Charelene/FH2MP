@@ -35,12 +35,23 @@
     "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"{Binding T3}\" " \
     "HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,80,0,0\" />" \
     "</Grid>"
-static const char g_lmh_xaml[] = LMH_CARD("B0", "#FFFFFFFF") LMH_CARD("B1", "#FFFF3B3B") LMH_COUNTDOWN;
+/* the elimination pop-up where the game's own notifications are (bottom centre): the racer's name in the game's yellow, B3 */
+#define LMH_POPUP \
+    "<Grid HorizontalAlignment=\"Center\" VerticalAlignment=\"Bottom\" Margin=\"0,0,0,230\" " \
+    "Visibility=\"{Binding B3, Converter={StaticResource A_FZBooleanToVisibilityConverter}}\">" \
+    "<local:FZMaterial Preset=\"{DynamicResource A_FZMaterialPresetRoundtangle_HudItem}\" Color=\"#E61A1A1A\" />" \
+    "<StackPanel Orientation=\"Horizontal\" Margin=\"28,12,28,12\">" \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudMedium}\" Text=\"{Binding T4}\" Color=\"#FFFFD200\" />" \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudMedium}\" Text=\"ELIMINATED!\" Color=\"#FFFFFFFF\" Margin=\"10,0,0,0\" />" \
+    "</StackPanel></Grid>"
+static const char g_lmh_xaml[] = LMH_CARD("B0", "#FFFFFFFF") LMH_CARD("B1", "#FFFF3B3B") LMH_COUNTDOWN LMH_POPUP;
 
 static const FH2HudInterface *g_lmh;                 /* NULL: no layer (older platform, or it was refused) */
 static int g_lmh_canvas;
 static lms_state_t g_lmh_state;                      /* the newest state, and when it came (the worker thread only) */
 static ULONGLONG g_lmh_at;
+static char g_lmh_pop[24];                       /* the pop-up's name and when it goes (the worker thread only) */
+static ULONGLONG g_lmh_pop_until;
 static int g_lmh_have;
 static lmh_view_t g_lmh_view;                        /* what the platform has now */
 static unsigned g_lmh_mask;                          /* the parts shown now, 0: hidden */
@@ -79,8 +90,8 @@ static void lmh_init(void)
     memset(&canvas, 0, sizeof canvas);
     canvas.size = sizeof canvas;
     canvas.xaml = g_lmh_xaml;
-    canvas.texts = 4;
-    canvas.switches = 3;
+    canvas.texts = 5;
+    canvas.switches = 4;
     g_lmh_canvas = h->add_hud_canvas(g_mod, &canvas);
     g_lmh = h;
     lmh_log(g_lmh_canvas ? "layer added: card, corner chip and countdown" : "layer added, but the canvas was refused: no card (the platform's log says why)");
@@ -88,7 +99,7 @@ static void lmh_init(void)
 
 static int lmh_same(const lmh_view_t *a, const lmh_view_t *b)
 {
-    return a->shown == b->shown && a->alert == b->alert && a->ring == b->ring && !lstrcmpA(a->big, b->big) && !lstrcmpA(a->t0, b->t0) && !lstrcmpA(a->t1, b->t1) &&
+    return a->shown == b->shown && a->alert == b->alert && a->ring == b->ring && !lstrcmpA(a->big, b->big) && !lstrcmpA(a->pop, b->pop) && !lstrcmpA(a->t0, b->t0) && !lstrcmpA(a->t1, b->t1) &&
            !lstrcmpA(a->chip, b->chip);
 }
 
@@ -98,6 +109,7 @@ static void lmh_on_state(const lms_state_t *s, ULONGLONG now)
     g_lmh_state = *s;
     InterlockedExchange(&g_lml_laps, s->phase >= 3 ? (LONG)s->tenths : 0);      /* the final lap count rides in the field of the cycle clock (lmtoast.go lmState) */
     InterlockedExchange(&g_lml_active, 1);
+    InterlockedExchange(&g_lml_out, (s->flags & 1) != 0);
     g_lmh_at = now;
     g_lmh_have = 1;
 }
@@ -112,12 +124,16 @@ static void lmh_tick(ULONGLONG now)
     if ((g_lml_laps || g_lml_active) && (!g_lmh_have || now - g_lmh_at > LMH_SILENT_MS)) {
         InterlockedExchange(&g_lml_laps, 0);                        /* the server stopped saying it: the game's own lap count again */
         InterlockedExchange(&g_lml_active, 0);
+        InterlockedExchange(&g_lml_out, 0);
     }
     if (!g_lmh) {
         return;
     }
     age = g_lmh_have ? (unsigned)(now - g_lmh_at) : LMH_SILENT_MS + 1;
     lmh_view(g_lmh_have ? &g_lmh_state : NULL, age, &v);
+    if (g_lmh_pop_until > now && v.shown) {
+        lstrcpynA(v.pop, g_lmh_pop, sizeof v.pop);
+    }
     status = g_lmh->hud_status(g_mod);                         /* also keeps the lease */
     if (!v.shown) {
         if (g_lmh_mask) {
@@ -147,7 +163,8 @@ static void lmh_tick(ULONGLONG now)
             g_lmh->set_hud_canvas_text(g_mod, 1, v.t1);
             g_lmh->set_hud_canvas_text(g_mod, 2, v.big);
             g_lmh->set_hud_canvas_text(g_mod, 3, v.ring ? LMH_RING_LABEL : "");
-            g_lmh->set_hud_canvas_switches(g_mod, (v.alert ? 2u : 1u) | (v.ring ? 4u : 0u));
+            g_lmh->set_hud_canvas_text(g_mod, 4, v.pop);
+            g_lmh->set_hud_canvas_switches(g_mod, (v.alert ? 2u : 1u) | (v.ring ? 4u : 0u) | (v.pop[0] ? 8u : 0u));
         }
         memset(&st, 0, sizeof st);
         st.size = sizeof st;
@@ -174,3 +191,15 @@ static void lmh_tick(ULONGLONG now)
     g_lmh_view = v;
 }
 
+
+/* An elimination pop-up (event_options.inc lmp_show): "<name> eliminated!" with the name in the game's yellow, for 5 s like the game's own notifications.
+ * 0 when there is no canvas (the platform's toast then). */
+static int lmh_popup(const char *name, ULONGLONG now)
+{
+    if (!g_lmh || !g_lmh_canvas) {
+        return 0;
+    }
+    lstrcpynA(g_lmh_pop, name, sizeof g_lmh_pop);
+    g_lmh_pop_until = now + 5000;
+    return 1;
+}

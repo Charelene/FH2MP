@@ -298,7 +298,8 @@ func TestLastManRace(t *testing.T) {
 	if ev.Over {
 		t.Fatal("the race ended before the final lap")
 	}
-	lmReport(ev, b, 2, 2.1) // b completes the next lap
+	ev.Finished.Set(d, t0+120) // an eliminated racer was finished by its game long ago: that must not end the race
+	lmReport(ev, b, 2, 2.1)    // b completes the next lap
 	w.CheckRaceEnd(t0 + 200)
 	if ev.LastMan.Winner != b || ev.Over {
 		t.Fatalf("the winner is not b or the race ended at once: %v over %v", ev.LastMan.Winner == b, ev.Over)

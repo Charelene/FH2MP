@@ -15,11 +15,12 @@ typedef void (*lml_update_fn)(void *self);
 static lml_update_fn g_lml_orig;
 static volatile LONG g_lml_laps;          /* the final lap count the server wants, 0: none */
 static volatile LONG g_lml_written;
+static volatile LONG g_lml_out;           /* this racer was eliminated: the game finishes it at once (lap count 0) */
 
 static void lml_update(void *self)
 {
-    LONG laps = g_lml_laps;
-    if (laps > 0 && laps <= 100) {
+    LONG laps = g_lml_out ? 0 : g_lml_laps;
+    if (g_lml_out || (laps > 0 && laps <= 100)) {
         unsigned *numlaps = (unsigned *)((unsigned char *)self + LML_NUMLAPS_OFF);
         if (*numlaps != (unsigned)laps) {
             LONG n = InterlockedIncrement(&g_lml_written);

@@ -24,6 +24,8 @@ const (
 	lastManCycleSeconds = 30.0
 	// lastManKeep is how many racers are left when the eliminations stop.
 	lastManKeep = 2
+	// lastManIdleCounter is that count before the final: longer than any race.
+	lastManIdleCounter = 3600.0
 	// lastManEndCounter is the game's own "race ends in" count after the first racer finished the final lap, in seconds.
 	lastManEndCounter = 3.0
 	// lastManFinishWait is how long after the winner's lap the race waits for the game to finish a racer by itself before it ends the race here.
@@ -201,10 +203,14 @@ func (w *World) modeOptions(size int, payload bits.Int) (int, bits.Int, error) {
 				return 0, nil, err
 			}
 		}
-		if w.lmFinalLaps > 0 { // the final lap: after the first finisher the game counts down a few seconds, not its default [guess: the game reads it when the first racer finishes]
-			if s2, p2, err := gameopts.SetVar(size, payload, gameopts.EndRaceCounterID, uint64(math.Float32bits(lastManEndCounter))); err == nil {
-				size, payload = s2, p2
-			}
+		// the game's own countdown after the first racer finishes: long while racers are eliminated (an eliminated racer is finished by the shim and must not
+		// start the end for everybody), a few seconds in the final lap [guess: the game reads it when the first racer finishes]
+		counter := lastManIdleCounter
+		if w.lmFinalLaps > 0 {
+			counter = lastManEndCounter
+		}
+		if s2, p2, err := gameopts.SetVar(size, payload, gameopts.EndRaceCounterID, uint64(math.Float32bits(float32(counter)))); err == nil {
+			size, payload = s2, p2
 		}
 		return size, payload, nil
 	}
@@ -369,13 +375,25 @@ func (w *World) lastManTick(now float64) bool {
 		w.EndRace("last man standing: time cap")
 		return false
 	case st.EndAt != nil:
-		// the winner is known and the game finishes the race itself (its lap count is the final lap): the stock end rules take over, first finisher plus the
-		// time limit, everybody finished. When no racer finishes, the game did not take the lap count and the race is ended here.
-		if ev.Finished.Len() == 0 && now >= *st.EndAt+lastManFinishWait {
-			w.EndRace("last man standing: the game did not finish the race after the final lap")
-			return false
+		// the winner is known and the game finishes the racers itself (its lap count is the final lap). The racers that were eliminated finished long ago, so the
+		// stock end rules (first finisher plus a limit) would end the race at once: only the racers still in count. When none of them finishes, the game did
+		// not take the lap count and the race is ended here.
+		fin, first := 0, math.Inf(1)
+		for _, q := range alive {
+			if t, ok := ev.Finished.Get(q); ok {
+				fin++
+				first = math.Min(first, t)
+			}
 		}
-		return true
+		switch {
+		case fin == len(alive):
+			w.EndRace("last man standing: everybody still in finished")
+		case fin == 0 && now >= *st.EndAt+lastManFinishWait:
+			w.EndRace("last man standing: the game did not finish the race after the final lap")
+		case fin > 0 && now >= first+RaceLastFinisherSecs:
+			w.EndRace("last man standing: time limit after the first finisher among the racers still in")
+		}
+		return false
 	}
 	if !st.Started {
 		st.Started = true

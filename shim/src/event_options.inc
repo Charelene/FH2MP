@@ -366,6 +366,22 @@ static void lmp_show(const lmp_t *t)
     FH2Toast toast;
     int shown;
 
+    if (t->kind == 2) {                 /* "<name> eliminated!": the HUD layer's pop-up, the name in the game's yellow (lms_hud.inc) */
+        int n = lstrlenA(t->title);
+        if (n > 12 && !lstrcmpA(t->title + n - 12, " eliminated!")) {
+            char name[LMP_TITLE + 1];
+            lstrcpynA(name, t->title, n - 12 + 1);
+            if (lmh_popup(name, GetTickCount64())) {
+                log_begin();
+                log_raw("eventopts: Last Man Standing pop-up #");
+                log_dec((unsigned long)t->id);
+                log_raw(" on the HUD: ");
+                log_raw(t->title);
+                log_raw("\n");
+                return;
+            }
+        }
+    }
     if (!g_api || g_api->api_version < 10 || !g_api->show_toast) {
         return;
     }
