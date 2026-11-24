@@ -9,31 +9,6 @@ import (
 	"fh2mp/internal/omap"
 )
 
-// The count of CEliminationEndCondition's update (game+0x996b70) as read from the decompile: after r laps by the field, the r slowest are out.
-func TestLastManSurvivors(t *testing.T) {
-	cases := []struct {
-		name string
-		laps []int
-		out  []bool
-		want int
-	}{
-		{"start", []int{0, 0, 0, 0}, []bool{false, false, false, false}, 4},
-		{"two of four past lap one", []int{1, 1, 0, 0}, []bool{false, false, false, false}, 4},
-		{"three of four past lap one: the straggler is out", []int{1, 1, 1, 0}, []bool{false, false, false, false}, 3},
-		{"all past lap one: the last across is out", []int{1, 1, 1, 1}, []bool{false, false, false, false}, 3},
-		{"two laps done by three, one behind", []int{2, 2, 2, 1}, []bool{false, false, false, false}, 2},
-		{"three of three: one straggler leaves two", []int{1, 1, 0}, []bool{false, false, false}, 2},
-		{"three racers, lap two done by one: one left", []int{2, 1, 0}, []bool{false, false, false}, 1},
-		{"a racer that left counts as out", []int{1, 1, 1}, []bool{false, false, true}, 2},
-		{"alone", []int{0}, []bool{false}, 1},
-	}
-	for _, c := range cases {
-		if got := lastManSurvivors(c.laps, c.out); got != c.want {
-			t.Errorf("%s: %d survivors, want %d", c.name, got, c.want)
-		}
-	}
-}
-
 func lastManOptions(t *testing.T, w *World) {
 	t.Helper()
 	size, payload, err := gameopts.EncodeFields(map[int]gameopts.Field{30: {Width: 8, Value: bits.FromUint64(255)}})
@@ -55,58 +30,6 @@ func endType(t *testing.T, o *gameopts.Options) uint64 {
 		t.Fatalf("no end condition in the options (%v)", err)
 	}
 	return *et
-}
-
-// The end condition goes into the lobby's options with the leader's pick, keeps the lap count, and goes out again with the event.
-func TestLastManWritesEndConditionAndTakesItBack(t *testing.T) {
-	r := newModsRig(t, 3, false)
-	w, leader := r.w, r.peers[0]
-	lastManOptions(t, w)
-	_, lapBefore, _ := gameopts.LapField(w.GameOptions.Size, w.GameOptions.Payload)
-	if endType(t, w.GameOptions) != 1 {
-		t.Fatal("the test options do not start as a laps race")
-	}
-	w.SetLastMan(true, leader, "test", true)
-	if endType(t, w.GameOptions) != gameopts.EndConditionElimination || w.FreeRoamEndCondition != gameopts.EndConditionElimination {
-		t.Fatalf("Last Man Standing did not write end condition 3: type %d, stored %d", endType(t, w.GameOptions), w.FreeRoamEndCondition)
-	}
-	if _, lapAfter, _ := gameopts.LapField(w.GameOptions.Size, w.GameOptions.Payload); lapBefore == nil || lapAfter == nil || *lapBefore != *lapAfter {
-		t.Fatal("the lap count changed with the game type")
-	}
-	if p, ok, err := gameopts.GameTypePreset(w.GameOptions.Size, w.GameOptions.Payload); err != nil || !ok || p != gameopts.GameTypePresetElimination {
-		t.Fatalf("Last Man Standing did not write the Elimination preset: %d %v %v", p, ok, err)
-	}
-	if b, ok, err := gameopts.Var(w.GameOptions.Size, w.GameOptions.Payload, gameopts.ScoringBiggerIsBetterID); err != nil || !ok || b != 1 {
-		t.Fatalf("Last Man Standing did not turn the scoring direction: %d %v %v", b, ok, err)
-	}
-	if !strings.Contains(strings.Join(r.log, "\n"), "event options: the event of leader owner 1 is Last Man Standing (test)") {
-		t.Fatalf("no line for the pick: %q", r.log)
-	}
-	// the leader's own game writes its options again (it knows nothing of end condition 3): 3 stays
-	size, payload, err := gameopts.EncodeFields(map[int]gameopts.Field{gameopts.EndConditionID: {Width: 3, Value: bits.FromUint64(1)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	size, payload, err = gameopts.Merge(w.GameOptions, size, payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if size, payload, err = w.modeOptions(size, payload); err != nil {
-		t.Fatal(err)
-	}
-	if endType(t, &gameopts.Options{Size: size, Payload: payload}) != gameopts.EndConditionElimination {
-		t.Fatal("a later write of the leader's laps end condition undid the game type")
-	}
-	w.EndEvent("test", false)
-	if p, _, _ := gameopts.GameTypePreset(w.GameOptions.Size, w.GameOptions.Payload); p == gameopts.GameTypePresetElimination {
-		t.Fatal("the Elimination preset outlived its event")
-	}
-	if b, _, _ := gameopts.Var(w.GameOptions.Size, w.GameOptions.Payload, gameopts.ScoringBiggerIsBetterID); b == 1 {
-		t.Fatal("the scoring direction outlived its event")
-	}
-	if w.LastMan || endType(t, w.GameOptions) != 1 || w.FreeRoamEndCondition != 1 {
-		t.Fatalf("the event's game type outlived it: LastMan %v, type %d, stored %d", w.LastMan, endType(t, w.GameOptions), w.FreeRoamEndCondition)
-	}
 }
 
 // Fewer than two racers: there is no event. The pick is turned down, the options go back to a normal race, and the leader is told; it is
@@ -148,62 +71,6 @@ func TestLastManNeedsTwoRacers(t *testing.T) {
 	}
 }
 
-// The race ends when one racer is left (after the game's own delay), not at the first finisher.
-func TestLastManRaceEnd(t *testing.T) {
-	r := newLoadRig(t, 3)
-	w := r.w
-	ev := w.Event
-	w.LastMan = true
-	ev.LastMan = &LastManState{Survivors: -1}
-	ev.Laps = omap.New[*Peer, int]()
-	w.advanceEvent(ev, StageGrid, "test")
-	w.advanceEvent(ev, StageRacing, "test")
-	ev.RacingSince = r.clk.t
-	for _, p := range r.peers {
-		p.LastRx = r.clk.t
-	}
-	// the first racer finishes lap two while the others are on lap one and zero: two are behind it
-	ev.Laps.Set(r.peers[0], 2)
-	ev.Laps.Set(r.peers[1], 1)
-	ev.Laps.Set(r.peers[2], 0)
-	w.CheckRaceEnd(r.clk.t)
-	if ev.Over || ev.LastMan.EndAt == nil {
-		t.Fatalf("one survivor did not schedule the end: over %v, end %v", ev.Over, ev.LastMan.EndAt)
-	}
-	// a first finisher (final score keyframe) must not end the race the old way
-	ev.Finished.Set(r.peers[1], r.clk.t)
-	w.CheckRaceEnd(r.clk.t + 1)
-	if ev.Over {
-		t.Fatal("the race ended before the game's win delay")
-	}
-	w.CheckRaceEnd(r.clk.t + lastManEndDelay + 0.1)
-	if !ev.Over {
-		t.Fatal("the race did not end after the delay")
-	}
-}
-
-// The event with the stock end rules: a Last Man Standing race with a long way to go is not ended by the first finisher plus 30 s.
-func TestLastManIgnoresFirstFinisherLimit(t *testing.T) {
-	r := newLoadRig(t, 4)
-	w := r.w
-	ev := w.Event
-	w.LastMan = true
-	ev.LastMan = &LastManState{Survivors: -1}
-	ev.Laps = omap.New[*Peer, int]()
-	w.advanceEvent(ev, StageGrid, "test")
-	w.advanceEvent(ev, StageRacing, "test")
-	ev.RacingSince = r.clk.t
-	for _, p := range r.peers {
-		p.LastRx = r.clk.t
-		ev.Laps.Set(p, 1)
-	}
-	ev.Finished.Set(r.peers[0], r.clk.t)
-	w.CheckRaceEnd(r.clk.t + RaceLastFinisherSecs + 5)
-	if ev.Over {
-		t.Fatal("the first-finisher limit ended a Last Man Standing race")
-	}
-}
-
 // The Game Type byte of the event options request (byte 53) is the leader's pick: counted at its race request, or when it arrives while that
 // request is pending; anyone else's is ignored, and an old shim (byte 0) means a normal race.
 func TestEventoptsGameType(t *testing.T) {
@@ -235,13 +102,13 @@ func TestEventoptsGameType(t *testing.T) {
 	w.PendingRace = &PendingRace{r.clk.t + 10, lead}
 	r.clk.t++
 	send(0, 2, 1)
-	if !w.LastMan || endType(t, w.GameOptions) != gameopts.EndConditionElimination {
-		t.Fatalf("the pick after the request: world %v, end condition %d", w.LastMan, endType(t, w.GameOptions))
+	if laps, _ := lmVar(t, w.GameOptions, gameopts.NumLapsID); !w.LastMan || laps != lastManLaps {
+		t.Fatalf("the pick after the request: world %v, laps %d", w.LastMan, laps)
 	}
 	r.clk.t++
 	send(0, 3, 0)
-	if w.LastMan || endType(t, w.GameOptions) != 1 {
-		t.Fatalf("Normal Race after the request: world %v, end condition %d", w.LastMan, endType(t, w.GameOptions))
+	if laps, _ := lmVar(t, w.GameOptions, gameopts.NumLapsID); w.LastMan || laps == lastManLaps {
+		t.Fatalf("Normal Race after the request: world %v, laps %d", w.LastMan, laps)
 	}
 	// somebody who is not the pending leader cannot change it
 	r.clk.t++
@@ -275,36 +142,8 @@ func TestLastManIgnoresTheLeadersOptionWrites(t *testing.T) {
 	if !w.handleGameOptions(leader, leader.Addr, 8, 6, 0, 1, size, payload) {
 		t.Fatal("the write was not consumed")
 	}
-	if w.GameOptions != before || endType(t, w.GameOptions) != gameopts.EndConditionElimination || len(leader.Outbox) != sent {
-		t.Fatalf("the write changed the options (type %d) or was answered (%d messages)", endType(t, w.GameOptions), len(leader.Outbox)-sent)
-	}
-}
-
-// A racer that has sent its final score is not out of the count: in a duel the winner finishes its lap first, the other is behind, one survivor is left
-// and the race ends (it did not on dev, 2026-11-24: the winner was counted out and the count stayed at two).
-func TestLastManWinnerFinishingDoesNotHideTheSurvivorCount(t *testing.T) {
-	r := newLoadRig(t, 2)
-	w := r.w
-	ev := w.Event
-	w.LastMan = true
-	ev.LastMan = &LastManState{Survivors: -1}
-	ev.Laps = omap.New[*Peer, int]()
-	w.advanceEvent(ev, StageGrid, "test")
-	w.advanceEvent(ev, StageRacing, "test")
-	ev.RacingSince = r.clk.t
-	for _, p := range r.peers {
-		p.LastRx = r.clk.t
-	}
-	ev.Laps.Set(r.peers[0], 1)
-	ev.Laps.Set(r.peers[1], 0)
-	ev.Finished.Set(r.peers[0], r.clk.t) // the winner's game sent its final score
-	w.CheckRaceEnd(r.clk.t)
-	if ev.LastMan.Survivors != 1 || ev.LastMan.EndAt == nil {
-		t.Fatalf("survivors %d, end scheduled %v", ev.LastMan.Survivors, ev.LastMan.EndAt != nil)
-	}
-	w.CheckRaceEnd(r.clk.t + lastManEndDelay + 0.1)
-	if !ev.Over {
-		t.Fatal("the duel did not end")
+	if w.GameOptions != before || len(leader.Outbox) != sent {
+		t.Fatalf("the write changed the options or was answered (%d messages)", len(leader.Outbox)-sent)
 	}
 }
 
@@ -339,5 +178,182 @@ func TestValidateEventCarsLeavesAParticipantInTheCarSelect(t *testing.T) {
 	picking.PlayerStatus = 0 // it left the select with the same car
 	if w.ValidateEventCars() && len(ev.People) != 1 {
 		t.Fatalf("a participant out of the select with a car that does not fit stayed: %d participant(s)", len(ev.People))
+	}
+}
+
+func lmVar(t *testing.T, o *gameopts.Options, id int) (uint64, bool) {
+	t.Helper()
+	v, ok, err := gameopts.Var(o.Size, o.Payload, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v, ok
+}
+
+// The options of a Last Man Standing event: the laps end condition with the maximum lap count and two teams; what the leader had set comes back with the event.
+func TestLastManWritesItsOptionsAndTakesThemBack(t *testing.T) {
+	r := newModsRig(t, 3, false)
+	w, leader := r.w, r.peers[0]
+	lastManOptions(t, w) // 3 laps, no teams
+	w.SetLastMan(true, leader, "test", true)
+	if endType(t, w.GameOptions) != 1 {
+		t.Fatalf("the end condition is %d, want laps", endType(t, w.GameOptions))
+	}
+	if laps, ok := lmVar(t, w.GameOptions, gameopts.NumLapsID); !ok || laps != lastManLaps || w.FreeRoamLaps != lastManLaps {
+		t.Fatalf("the lap count is %d (stored %d), want %d", laps, w.FreeRoamLaps, lastManLaps)
+	}
+	if teams, ok := lmVar(t, w.GameOptions, gameopts.NumTeamsID); !ok || teams != 2 {
+		t.Fatalf("NumTeams is %d, want 2", teams)
+	}
+	if !strings.Contains(strings.Join(r.log, "\n"), "event options: the event of leader owner 1 is Last Man Standing (test)") {
+		t.Fatalf("no line for the pick: %q", r.log)
+	}
+	// the leader's game writes its own laps back: the options keep the event's
+	size, payload, err := gameopts.EncodeFields(map[int]gameopts.Field{gameopts.NumLapsID: {Width: 32, Value: bits.FromUint64(3)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size, payload, err = gameopts.Merge(w.GameOptions, size, payload); err != nil {
+		t.Fatal(err)
+	}
+	if size, payload, err = w.modeOptions(size, payload); err != nil {
+		t.Fatal(err)
+	}
+	if laps, _ := lmVar(t, &gameopts.Options{Size: size, Payload: payload}, gameopts.NumLapsID); laps != lastManLaps {
+		t.Fatalf("a later write of 3 laps stayed: %d", laps)
+	}
+	w.EndEvent("test", false)
+	if laps, _ := lmVar(t, w.GameOptions, gameopts.NumLapsID); laps != 3 || w.FreeRoamLaps != 3 {
+		t.Fatalf("the leader's 3 laps did not come back: %d (stored %d)", laps, w.FreeRoamLaps)
+	}
+	if teams, _ := lmVar(t, w.GameOptions, gameopts.NumTeamsID); teams != 0 {
+		t.Fatalf("the teams stayed on after the event: %d", teams)
+	}
+	if w.LastMan {
+		t.Fatal("the game type outlived its event")
+	}
+}
+
+// lmRace makes a running Last Man Standing race of n racers (loadRig: every one connected).
+func lmRace(t *testing.T, n int) (*loadRig, *World, *Event) {
+	r := newLoadRig(t, n)
+	w := r.w
+	ev := w.Event
+	w.LastMan = true
+	ev.LastMan = &LastManState{Out: map[*Peer]bool{}}
+	ev.Laps = omap.New[*Peer, int]()
+	ev.Progress = map[*Peer]float64{}
+	w.advanceEvent(ev, StageGrid, "test")
+	w.advanceEvent(ev, StageRacing, "test")
+	ev.RacingSince = r.clk.t
+	for _, p := range r.peers {
+		p.LastRx = r.clk.t
+	}
+	return r, w, ev
+}
+
+func lmReport(ev *Event, p *Peer, laps int, progress float64) {
+	ev.Laps.Set(p, laps)
+	ev.Progress[p] = progress
+}
+
+// The race: nobody goes out on the warmup lap; the first lap completed starts the 30 s cycle; at its end the last racer is out, on the red team, and the
+// cycle starts again; two left is the final, and the next lap completed ends the race.
+func TestLastManRace(t *testing.T) {
+	r, w, ev := lmRace(t, 4)
+	a, b, c, d := r.peers[0], r.peers[1], r.peers[2], r.peers[3]
+	for i, p := range []*Peer{a, b, c, d} {
+		lmReport(ev, p, 0, 0.9-0.1*float64(i))
+	}
+	t0 := r.clk.t
+	w.CheckRaceEnd(t0 + 100) // a long warmup lap: nobody goes out
+	if ev.LastMan.Phase != lmWarmup || len(ev.LastMan.Out) != 0 {
+		t.Fatalf("the warmup lap ended or somebody went out: phase %d, out %d", ev.LastMan.Phase, len(ev.LastMan.Out))
+	}
+	lmReport(ev, a, 1, 1.05) // the first racer completes a lap
+	lmReport(ev, b, 0, 0.95)
+	lmReport(ev, c, 0, 0.5)
+	lmReport(ev, d, 0, 0.2)
+	w.CheckRaceEnd(t0 + 110)
+	if ev.LastMan.Phase != lmCycle || ev.LastMan.CycleAt != t0+110+lastManCycleSeconds {
+		t.Fatalf("the cycle did not start with the first lap: phase %d, ends %v", ev.LastMan.Phase, ev.LastMan.CycleAt)
+	}
+	w.CheckRaceEnd(t0 + 110 + lastManCycleSeconds - 1)
+	if len(ev.LastMan.Out) != 0 {
+		t.Fatal("somebody went out before the cycle ended")
+	}
+	w.CheckRaceEnd(t0 + 110 + lastManCycleSeconds)
+	if !ev.LastMan.Out[d] || len(ev.LastMan.Out) != 1 || d.TeamID != lastManTeamOut {
+		t.Fatalf("the last racer is not out on the red team: out %v, team %d", ev.LastMan.Out[d], d.TeamID)
+	}
+	if ev.LastMan.Phase != lmCycle || ev.LastMan.CycleAt != t0+110+2*lastManCycleSeconds {
+		t.Fatalf("the next cycle did not start: phase %d, ends %v", ev.LastMan.Phase, ev.LastMan.CycleAt)
+	}
+	lmReport(ev, d, 0, 0.6) // an eliminated racer driving on does not come back
+	lmReport(ev, c, 0, 0.3)
+	w.CheckRaceEnd(t0 + 110 + 2*lastManCycleSeconds)
+	if !ev.LastMan.Out[c] || ev.LastMan.Phase != lmFinal {
+		t.Fatalf("the second racer is not out or the final did not begin: out %v, phase %d", ev.LastMan.Out[c], ev.LastMan.Phase)
+	}
+	if ev.Over {
+		t.Fatal("the race ended before the final lap")
+	}
+	lmReport(ev, b, 2, 2.1) // b completes the next lap
+	w.CheckRaceEnd(t0 + 200)
+	if ev.LastMan.Winner != b || ev.Over {
+		t.Fatalf("the winner is not b or the race ended at once: %v over %v", ev.LastMan.Winner == b, ev.Over)
+	}
+	w.CheckRaceEnd(t0 + 200 + lastManEndDelay + 0.1)
+	if !ev.Over {
+		t.Fatal("the race did not end after the winner's lap")
+	}
+}
+
+// Eliminated racers are not removed from the event: they stay participants, and the stock end rules (first finisher plus 30 s) do not end the race.
+func TestLastManKeepsTheEliminatedInTheEvent(t *testing.T) {
+	r, w, ev := lmRace(t, 4)
+	for _, p := range r.peers {
+		lmReport(ev, p, 1, 1.1)
+	}
+	ev.Finished.Set(r.peers[0], r.clk.t)
+	w.CheckRaceEnd(r.clk.t + RaceLastFinisherSecs + 5)
+	if ev.Over {
+		t.Fatal("the first-finisher limit ended a Last Man Standing race")
+	}
+	if len(ev.People) != 4 {
+		t.Fatalf("participants %d, want 4", len(ev.People))
+	}
+}
+
+// The racer in last place is warned lastManWarnSeconds before its cycle ends.
+func TestLastManWarnsTheRacerInLastPlace(t *testing.T) {
+	r, w, ev := lmRace(t, 3)
+	lmReport(ev, r.peers[0], 1, 1.2)
+	lmReport(ev, r.peers[1], 0, 0.8)
+	lmReport(ev, r.peers[2], 0, 0.3)
+	t0 := r.clk.t
+	w.CheckRaceEnd(t0 + 5)
+	w.CheckRaceEnd(t0 + 5 + lastManCycleSeconds - lastManWarnSeconds - 1)
+	if ev.LastMan.Warned {
+		t.Fatal("warned too early")
+	}
+	w.CheckRaceEnd(t0 + 5 + lastManCycleSeconds - lastManWarnSeconds)
+	if !ev.LastMan.Warned {
+		t.Fatal("the racer in last place was not warned")
+	}
+}
+
+// A place among the racers still in, 1 = leading.
+func TestLastManPlace(t *testing.T) {
+	r, w, ev := lmRace(t, 3)
+	lmReport(ev, r.peers[0], 0, 0.4)
+	lmReport(ev, r.peers[1], 1, 1.3)
+	lmReport(ev, r.peers[2], 0, 0.9)
+	if p, n := w.lmPlace(r.peers[0]); p != 3 || n != 3 {
+		t.Fatalf("place %d/%d, want 3/3", p, n)
+	}
+	ev.LastMan.Out[r.peers[2]] = true
+	if p, n := w.lmPlace(r.peers[0]); p != 2 || n != 2 {
+		t.Fatalf("place %d/%d after one is out, want 2/2", p, n)
 	}
 }

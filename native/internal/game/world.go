@@ -334,8 +334,9 @@ type World struct {
 	FreeRoamLaps         int64
 	FreeRoamEndCondition int64
 	Event                *Event
-	ModdedCars           bool // the leader allowed car packs' own cars in the pending or running event (eventopts.go)
-	LastMan              bool // the leader picked Last Man Standing for the pending or running event (lastman.go)
+	ModdedCars           bool            // the leader allowed car packs' own cars in the pending or running event (eventopts.go)
+	LastMan              bool            // the leader picked Last Man Standing for the pending or running event (lastman.go)
+	lastManPrev          *lmSavedOptions // the leader's own laps and teams before Last Man Standing wrote its options (lastman.go)
 
 	raceClock    [2]int64
 	raceProgress struct {

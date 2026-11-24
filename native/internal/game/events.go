@@ -1081,9 +1081,8 @@ func (w *World) StartEventWith(leader *Peer, chosen []*Peer) {
 		ev.CarRule = &rule
 	}
 	if w.LastMan && !w.Roadtrip {
-		ev.LastMan = &LastManState{Survivors: -1}
-		ev.NumLaps = nil
-		w.Logf("last man standing: event with %d racer(s), end condition %d (Elimination); it ends when one racer is left", len(people), gameopts.EndConditionElimination)
+		ev.LastMan = &LastManState{Out: map[*Peer]bool{}}
+		w.Logf("last man standing: event with %d racer(s), %d laps in the options, a warmup lap and then a %.0f s cycle; %d are kept", len(people), lastManLaps, lastManCycleSeconds, lastManKeep)
 	}
 	mode := -1
 	if w.Roadtrip && w.RtWinner >= 0 && w.RtGamedb != "" {
@@ -1114,7 +1113,7 @@ func (w *World) StartEventWith(leader *Peer, chosen []*Peer) {
 		}
 		w.Logf("event options: %d bits, header %010x: %s", size, payload.Field(0, 40), desc)
 	}
-	if !w.Roadtrip && TagModes[mode] == nil && gameopts.TeamsOn(w.GameOptions) {
+	if !w.Roadtrip && !w.LastMan && TagModes[mode] == nil && gameopts.TeamsOn(w.GameOptions) {
 		w.AssignTeams(people, "free roam, Teams: On")
 	}
 	if ev.Team == nil {
@@ -1123,6 +1122,9 @@ func (w *World) StartEventWith(leader *Peer, chosen []*Peer) {
 				w.SetPlayerTeam(q, 0)
 			}
 		}
+	}
+	if ev.LastMan != nil {
+		w.lastManAssignTeams(people)
 	}
 	if tm := TagModes[mode]; tm != nil {
 		seconds := tm.Seconds

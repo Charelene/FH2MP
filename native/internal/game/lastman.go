@@ -2,55 +2,134 @@ package game
 
 import (
 	"fmt"
+	"sort"
 
 	"fh2mp/internal/bits"
 	"fh2mp/internal/gameopts"
 )
 
-// Last Man Standing: the game's own cut Elimination mode (end condition 3, CEliminationEndCondition game+0x97d0e0, update game+0x996b70; the
-// game ships a preset for it, GameTypePreset 9 with TrackFilterType Circuit in GameOptionPresets.xml). The leader picks it on the Game Type row
-// the shim puts on a circuit race's Event Options (shim/src/event_options.inc), the choice rides the event options channel (eventopts.go, byte
-// 53 of the request) and the server then writes end condition 3 into the lobby's GameOptions, so every game builds the Elimination end condition.
+// Last Man Standing, run by the server on a normal laps race (the game's own cut Elimination end condition ranks the cars per client and
+// inconsistently online, 2026-11-24, so it is not used). The leader picks it on the Game Type row the shim puts on a circuit race's Event Options
+// (shim/src/event_options.inc); the choice rides the event options channel (eventopts.go, byte 53 of the request).
 //
-// What each game does with it [I from the decompile, not yet seen in a game]: it counts, from every racer's lap data, how many racers are behind
-// the round, and drops the local player when the survivors fall below that player's place; one survivor wins. The server follows the same count
-// from the LapScore messages it already reads (lastManSurvivors) only to end the race, because the stock end rules (everybody finished, the
-// time after the first finisher) would end an Elimination event early.
+// The race: the first lap is a warmup, nobody goes out. When the first racer completes a lap a 30 s cycle starts; at its end the racer in last place is
+// eliminated and the cycle restarts, until two are left. Then the next lap completed by either of them wins. An eliminated racer is not removed: it stays
+// in the event, drives on, and is on team 0 (red) while everybody else is on team 1 (blue), so the game's team colours show who is out. The options
+// carry a high lap count (lastManLaps) so the stock lap end never ends the race before this does.
 const (
-	// LastManMinPlayers: a request or a start with fewer racers than this is refused (no event); two is a duel, the least that can eliminate anybody.
+	// LastManMinPlayers: a request or a start with fewer racers than this is refused (no event).
 	LastManMinPlayers = 2
-	// lastManEndDelay is how long the race runs on after one survivor is left: the game's own win delay is 2 s (CEliminationEndCondition's +8).
+	// lastManCycleSeconds is one elimination cycle; lastManWarnSeconds is when the racer in last place is warned.
+	lastManCycleSeconds = 30.0
+	lastManWarnSeconds  = 10.0
+	// lastManKeep is how many racers are left when the eliminations stop.
+	lastManKeep = 2
+	// lastManEndDelay is how long the race runs on after the winner completed its lap.
 	lastManEndDelay = 3.0
-	// lastManMaxSeconds ends an Elimination race that never reaches one survivor (a racer that stopped driving).
+	// lastManMaxSeconds ends a race that never ends by itself (a racer that stopped driving).
 	lastManMaxSeconds = 1800.0
+	// lastManLaps is the lap count the options carry (the game's maximum, gameopts.MaxLaps).
+	lastManLaps = gameopts.MaxLaps
+
+	// the teams the game colours: team 0 red, team 1 blue (events.go AssignTeams).
+	lastManTeamOut   = 0
+	lastManTeamAlive = 1
 
 	eventoptsModeNone = 255 // the request's mode byte: nothing to say
 )
 
+// Last Man Standing phases.
+const (
+	lmWarmup = iota // the first lap
+	lmCycle         // 30 s cycles
+	lmFinal         // two left: the next lap completed wins
+)
+
 // LastManState is the running Last Man Standing event.
 type LastManState struct {
-	Survivors int      // the last count (-1 before the first)
-	EndAt     *float64 // one survivor is left: the race ends then
+	Phase     int
+	CycleAt   float64 // when the running cycle ends (mono)
+	Warned    bool    // the racer in last place was warned in this cycle
+	Out       map[*Peer]bool
+	OutOrder  []*Peer       // eliminated, first out first
+	FinalLaps map[*Peer]int // laps each racer had when the final began
+	EndAt     *float64      // the winner is known: the race ends then
+	Winner    *Peer
 }
 
-// lastManSurvivors is the number of racers still in after the laps done so far, by the count of CEliminationEndCondition's update (game+0x996b70):
-// for each round r below the field size, the round counts the racers that are out or have fewer than r laps; the largest r whose count is at most
-// r is the number of racers dropped. laps and out are per racer.
-func lastManSurvivors(laps []int, out []bool) int {
-	n := len(laps)
-	dropped := 0
-	for r := 1; r < n; r++ {
-		c := 0
-		for i := range laps {
-			if out[i] || laps[i] < r {
-				c++
-			}
-		}
-		if c <= r {
-			dropped = r
+// lmSavedOptions is what the leader's options said before Last Man Standing wrote its own (restored when the event is over).
+type lmSavedOptions struct {
+	Laps     uint64
+	HasLaps  bool
+	Teams    uint64
+	HasTeams bool
+}
+
+// lmAlive are the racers still in: connected, not eliminated, not quit.
+func (w *World) lmAlive() []*Peer {
+	ev := w.Event
+	var out []*Peer
+	for _, q := range ev.People {
+		if q.Connected && !ev.LastMan.Out[q] && !ev.Quit[q] {
+			out = append(out, q)
 		}
 	}
-	return n - dropped
+	return out
+}
+
+func (w *World) lmLaps(q *Peer) int {
+	l := 0
+	if w.Event.Laps != nil {
+		l, _ = w.Event.Laps.Get(q)
+	}
+	return l
+}
+
+// lmName is the racer's gamertag for the notices.
+func (w *World) lmName(q *Peer) string {
+	if w.Hub != nil {
+		if n := w.Hub.Gamertags[q.Xuid]; n != "" {
+			return n
+		}
+	}
+	return fmt.Sprintf("Player %d", q.Owner)
+}
+
+// lmLast is the racer in last place among the given ones: the least progress, then the fewest laps, then the latest owner.
+func (w *World) lmLast(alive []*Peer) *Peer {
+	ev := w.Event
+	ranked := append([]*Peer(nil), alive...)
+	sort.SliceStable(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
+		if pa, pb := ev.Progress[a], ev.Progress[b]; pa != pb {
+			return pa > pb
+		}
+		if la, lb := w.lmLaps(a), w.lmLaps(b); la != lb {
+			return la > lb
+		}
+		return a.Owner < b.Owner
+	})
+	return ranked[len(ranked)-1]
+}
+
+// lmPlace is a racer's place among the racers still in (1 = leading) and how many are in.
+func (w *World) lmPlace(q *Peer) (int, int) {
+	ev := w.Event
+	alive := w.lmAlive()
+	ranked := append([]*Peer(nil), alive...)
+	sort.SliceStable(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
+		if pa, pb := ev.Progress[a], ev.Progress[b]; pa != pb {
+			return pa > pb
+		}
+		return w.lmLaps(a) > w.lmLaps(b)
+	})
+	for i, p := range ranked {
+		if p == q {
+			return i + 1, len(ranked)
+		}
+	}
+	return 0, len(ranked)
 }
 
 // wantsLastMan says whether the player's newest Game Type choice is Last Man Standing and fresh enough to belong to a race it requests now.
@@ -82,52 +161,59 @@ func (w *World) SetLastMan(on bool, leader *Peer, why string, resend bool) {
 	}
 }
 
-// modeOptions is the options with the event's game type written into them: end condition 3 for Last Man Standing, and a stale 3 taken back out
-// when the event is a normal race (nothing in the game's own menus offers 3, so one that is there is left over from an earlier event).
+// modeOptions is the options with the event's game type written into them. Last Man Standing: laps end condition with the maximum lap count and
+// two teams (so the game colours the racers by team). A normal race: what Last Man Standing wrote is taken back out, to what the leader had set.
 func (w *World) modeOptions(size int, payload bits.Int) (int, bits.Int, error) {
+	laps, hasLaps, err := gameopts.Var(size, payload, gameopts.NumLapsID)
+	if err != nil {
+		return 0, nil, err
+	}
+	teams, hasTeams, err := gameopts.Var(size, payload, gameopts.NumTeamsID)
+	if err != nil {
+		return 0, nil, err
+	}
 	et, err := gameopts.EndConditionType(size, payload)
 	if err != nil {
 		return 0, nil, err
 	}
-	preset, hasPreset, err := gameopts.GameTypePreset(size, payload)
-	if err != nil {
-		return 0, nil, err
-	}
-	bigger, hasBigger, err := gameopts.Var(size, payload, gameopts.ScoringBiggerIsBetterID)
-	if err != nil {
-		return 0, nil, err
-	}
 	if w.LastMan {
-		if et == nil || *et != gameopts.EndConditionElimination {
-			if size, payload, err = gameopts.ForceEndCondition(size, payload, gameopts.EndConditionElimination); err != nil {
+		if w.lastManPrev == nil && !(hasLaps && laps == lastManLaps) {
+			w.lastManPrev = &lmSavedOptions{Laps: laps, HasLaps: hasLaps, Teams: teams, HasTeams: hasTeams}
+		}
+		if et == nil || *et != 1 {
+			if size, payload, err = gameopts.ForceEndCondition(size, payload, 1); err != nil {
 				return 0, nil, err
 			}
 		}
-		// the game's own Elimination preset (GameTypePreset 9) goes with it, which is what the HUD's Elimination banners may key on [G]
-		if lastManPreset && (!hasPreset || preset != gameopts.GameTypePresetElimination) {
-			if size, payload, err = gameopts.ForceGameTypePreset(size, payload, gameopts.GameTypePresetElimination); err != nil {
+		if !hasLaps || laps != lastManLaps {
+			if size, payload, err = gameopts.SetVar(size, payload, gameopts.NumLapsID, lastManLaps); err != nil {
 				return 0, nil, err
 			}
 		}
-		// The game's Elimination ranks the cars the wrong way round on dev (the two leaders were the ones eliminated, 2026-11-24): the scoring
-		// direction is turned the other way [G: which variable; FH2MP_LMS_BIGGER=0 leaves it alone].
-		if lastManBigger && (!hasBigger || bigger != 1) {
-			return gameopts.SetVar(size, payload, gameopts.ScoringBiggerIsBetterID, 1)
+		if !hasTeams || teams != 2 {
+			if size, payload, err = gameopts.SetVar(size, payload, gameopts.NumTeamsID, 2); err != nil {
+				return 0, nil, err
+			}
 		}
 		return size, payload, nil
 	}
-	if et != nil && *et == gameopts.EndConditionElimination {
-		if size, payload, err = gameopts.ForceEndCondition(size, payload, 1); err != nil {
-			return 0, nil, err
+	if p := w.lastManPrev; p != nil {
+		w.lastManPrev = nil
+		if hasLaps && laps == lastManLaps && p.HasLaps {
+			if size, payload, err = gameopts.SetVar(size, payload, gameopts.NumLapsID, p.Laps); err != nil {
+				return 0, nil, err
+			}
+			w.FreeRoamLaps = int64(p.Laps)
 		}
-	}
-	if hasPreset && preset == gameopts.GameTypePresetElimination {
-		if size, payload, err = gameopts.ForceGameTypePreset(size, payload, 0); err != nil {
-			return 0, nil, err
+		if hasTeams && teams == 2 {
+			t := uint64(0)
+			if p.HasTeams {
+				t = p.Teams
+			}
+			if size, payload, err = gameopts.SetVar(size, payload, gameopts.NumTeamsID, t); err != nil {
+				return 0, nil, err
+			}
 		}
-	}
-	if hasBigger && bigger == 1 {
-		return gameopts.SetVar(size, payload, gameopts.ScoringBiggerIsBetterID, 0)
 	}
 	return size, payload, nil
 }
@@ -145,8 +231,9 @@ func (w *World) applyMode() {
 	w.GameOptions = &gameopts.Options{Size: size, Payload: payload}
 	if et, err := gameopts.EndConditionType(size, payload); err == nil && et != nil {
 		w.FreeRoamEndCondition = int64(*et)
-	} else if !w.LastMan && w.FreeRoamEndCondition == gameopts.EndConditionElimination {
-		w.FreeRoamEndCondition = 1
+	}
+	if l, ok, err := gameopts.Var(size, payload, gameopts.NumLapsID); err == nil && ok && l >= 1 {
+		w.FreeRoamLaps = int64(l)
 	}
 }
 
@@ -199,48 +286,97 @@ func (w *World) lastManShort(leader *Peer) bool {
 	return true
 }
 
-// lastManTick is the end rule of a Last Man Standing race: it ends when one racer is left, nobody is, or the time cap passes.
-func (w *World) lastManTick(now float64) {
-	ev := w.Event
-	st := ev.LastMan
-	var laps []int
-	var out []bool
-	alive := 0
-	for _, q := range ev.People {
-		l := 0
-		if ev.Laps != nil {
-			l, _ = ev.Laps.Get(q)
-		}
-		// A racer whose game sent its final score is the winner as much as a dropped one (nothing says which): only a racer that left is out of the count, the laps tell
-		// the rest. Counting it out ended the race wrongly in a duel (the winner finished, "2 of 2 still in", the race never ended; dev 2026-11-24).
-		gone := !q.Connected || ev.Quit[q]
-		laps = append(laps, l)
-		out = append(out, gone)
-		if !gone && !ev.Finished.Has(q) {
-			alive++
-		}
-	}
-	s := lastManSurvivors(laps, out)
-	if s != st.Survivors {
-		st.Survivors = s
-		w.Logf("last man standing: %d of %d racer(s) still in (laps %v)", s, len(laps), laps)
-	}
-	if s <= 1 && st.EndAt == nil {
-		t := now + lastManEndDelay
-		st.EndAt = &t
-	}
-	switch {
-	case st.EndAt != nil && now >= *st.EndAt:
-		w.EndRace("last man standing: one racer left")
-	case alive == 0:
-		w.EndRace("last man standing: nobody left in the race")
-	case ev.RacingSince != 0 && now-ev.RacingSince > lastManMaxSeconds:
-		w.EndRace("last man standing: time cap")
+// lastManAssignTeams puts every racer on the alive team at the start (the event's stock team reset runs before this).
+func (w *World) lastManAssignTeams(people []*Peer) {
+	for _, q := range people {
+		w.SetPlayerTeam(q, lastManTeamAlive)
 	}
 }
 
-// lastManPreset writes GameTypePreset 9 (the game's Elimination preset) beside end condition 3; FH2MP_LMS_PRESET=0 leaves it out.
-var lastManPreset = envStr("FH2MP_LMS_PRESET", "1") != "0"
+// lastManEliminate takes q out of the race: it stays in the event on the red team, the others are told.
+func (w *World) lastManEliminate(q *Peer, now float64) {
+	st := w.Event.LastMan
+	st.Out[q] = true
+	st.OutOrder = append(st.OutOrder, q)
+	w.SetPlayerTeam(q, lastManTeamOut)
+	left := len(w.lmAlive())
+	w.ev("last_man_out", kv("owner", q.Owner), kv("left", left))
+	w.Logf("last man standing: owner %d eliminated (laps %d, progress %.3f); %d racer(s) left", q.Owner, w.lmLaps(q), w.Event.Progress[q], left)
+	for _, p := range w.Event.People {
+		if !p.Connected {
+			continue
+		}
+		if p == q {
+			w.NotifyPlayer(p, "lm-out", 0, "You were eliminated.")
+		} else {
+			w.NotifyPlayer(p, fmt.Sprintf("lm-out-%d", q.Owner), 0, w.lmName(q)+" was eliminated.")
+		}
+	}
+}
 
-// lastManBigger turns the scoring direction (ScoringOptions BiggerIsBetter) the other way in a Last Man Standing event; FH2MP_LMS_BIGGER=0 leaves it out.
-var lastManBigger = envStr("FH2MP_LMS_BIGGER", "1") != "0"
+// lastManFinal starts the final: the next lap completed by a racer still in wins.
+func (w *World) lastManFinal(now float64) {
+	st := w.Event.LastMan
+	st.Phase = lmFinal
+	st.FinalLaps = map[*Peer]int{}
+	for _, q := range w.lmAlive() {
+		st.FinalLaps[q] = w.lmLaps(q)
+	}
+	w.Logf("last man standing: %d racer(s) left, the next lap completed wins", len(st.FinalLaps))
+}
+
+// lastManTick runs the race: the warmup lap, the 30 s cycles, the final, and the end.
+func (w *World) lastManTick(now float64) {
+	ev := w.Event
+	st := ev.LastMan
+	alive := w.lmAlive()
+	switch {
+	case len(alive) == 0:
+		w.EndRace("last man standing: nobody left in the race")
+		return
+	case ev.RacingSince != 0 && now-ev.RacingSince > lastManMaxSeconds:
+		w.EndRace("last man standing: time cap")
+		return
+	case st.EndAt != nil:
+		if now >= *st.EndAt {
+			w.EndRace("last man standing: the final lap was completed")
+		}
+		return
+	}
+	switch st.Phase {
+	case lmWarmup:
+		for _, q := range alive {
+			if w.lmLaps(q) >= 1 {
+				st.Phase, st.CycleAt, st.Warned = lmCycle, now+lastManCycleSeconds, false
+				w.Logf("last man standing: owner %d completed the warmup lap; the first %.0f s cycle starts, %d racer(s) in", q.Owner, lastManCycleSeconds, len(alive))
+				break
+			}
+		}
+	case lmCycle:
+		if len(alive) <= lastManKeep {
+			w.lastManFinal(now)
+			return
+		}
+		last := w.lmLast(alive)
+		if !st.Warned && now >= st.CycleAt-lastManWarnSeconds {
+			st.Warned = true
+			w.NotifyPlayer(last, "lm-warn", 0, fmt.Sprintf("About to be eliminated, floor it! %.0f s", lastManWarnSeconds))
+		}
+		if now >= st.CycleAt {
+			w.lastManEliminate(last, now)
+			st.CycleAt, st.Warned = now+lastManCycleSeconds, false
+			if len(w.lmAlive()) <= lastManKeep {
+				w.lastManFinal(now)
+			}
+		}
+	case lmFinal:
+		for _, q := range alive {
+			if w.lmLaps(q) > st.FinalLaps[q] {
+				t := now + lastManEndDelay
+				st.EndAt, st.Winner = &t, q
+				w.Logf("last man standing: owner %d completed the final lap and wins", q.Owner)
+				break
+			}
+		}
+	}
+}
