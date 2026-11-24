@@ -354,6 +354,8 @@ func (w *World) Tick() {
 			w.PendingRace = nil
 			if leader.Connected {
 				w.StartEvent(leader)
+			} else {
+				w.LastMan = false
 			}
 		}
 	}

@@ -1,0 +1,178 @@
+package game
+
+import (
+	"fmt"
+
+	"fh2mp/internal/bits"
+	"fh2mp/internal/gameopts"
+)
+
+// Last Man Standing: the game's own cut Elimination mode (end condition 3, CEliminationEndCondition game+0x97d0e0, update game+0x996b70; the
+// game ships a preset for it, GameTypePreset 9 with TrackFilterType Circuit in GameOptionPresets.xml). The leader picks it on the Game Type row
+// the shim puts on a circuit race's Event Options (shim/src/event_options.inc), the choice rides the event options channel (eventopts.go, byte
+// 53 of the request) and the server then writes end condition 3 into the lobby's GameOptions, so every game builds the Elimination end condition.
+//
+// What each game does with it [I from the decompile, not yet seen in a game]: it counts, from every racer's lap data, how many racers are behind
+// the round, and drops the local player when the survivors fall below that player's place; one survivor wins. The server follows the same count
+// from the LapScore messages it already reads (lastManSurvivors) only to end the race, because the stock end rules (everybody finished, the
+// time after the first finisher) would end an Elimination event early.
+const (
+	// LastManMinPlayers: with two racers the mode is a one-lap duel, so a start with fewer than three racers runs as a normal race.
+	LastManMinPlayers = 3
+	// lastManEndDelay is how long the race runs on after one survivor is left: the game's own win delay is 2 s (CEliminationEndCondition's +8).
+	lastManEndDelay = 3.0
+	// lastManMaxSeconds ends an Elimination race that never reaches one survivor (a racer that stopped driving).
+	lastManMaxSeconds = 1800.0
+
+	eventoptsModeNone = 255 // the request's mode byte: nothing to say
+)
+
+// LastManState is the running Last Man Standing event.
+type LastManState struct {
+	Survivors int      // the last count (-1 before the first)
+	EndAt     *float64 // one survivor is left: the race ends then
+}
+
+// lastManSurvivors is the number of racers still in after the laps done so far, by the count of CEliminationEndCondition's update (game+0x996b70):
+// for each round r below the field size, the round counts the racers that are out or have fewer than r laps; the largest r whose count is at most
+// r is the number of racers dropped. laps and out are per racer.
+func lastManSurvivors(laps []int, out []bool) int {
+	n := len(laps)
+	dropped := 0
+	for r := 1; r < n; r++ {
+		c := 0
+		for i := range laps {
+			if out[i] || laps[i] < r {
+				c++
+			}
+		}
+		if c <= r {
+			dropped = r
+		}
+	}
+	return n - dropped
+}
+
+// wantsLastMan says whether the player's newest Game Type choice is Last Man Standing and fresh enough to belong to a race it requests now.
+func (p *Peer) wantsLastMan(now float64) bool {
+	st := p.Eventopts
+	return st != nil && st.Mode == 1 && now-st.ModeAt <= eventoptsFresh
+}
+
+// SetLastMan is the leader's Game Type choice for the world's pending or running event; one line when it changes. A change before the start
+// is written into the lobby's options at once.
+func (w *World) SetLastMan(on bool, leader *Peer, why string, resend bool) {
+	if w.LastMan == on {
+		return
+	}
+	w.LastMan = on
+	word := "plays as a normal race"
+	if on {
+		word = "is Last Man Standing"
+	}
+	w.ev("last_man", kv("on", on), kv("leader", leader.Owner))
+	w.Logf("event options: the event of leader owner %d %s (%s)", leader.Owner, word, why)
+	if resend && w.Event == nil && w.GameOptions != nil && !w.Roadtrip {
+		w.applyMode()
+		for _, q := range w.Peers.Values() {
+			if q.Connected {
+				w.SendGameOptions(q, nil)
+			}
+		}
+	}
+}
+
+// modeOptions is the options with the event's game type written into them: end condition 3 for Last Man Standing, and a stale 3 taken back out
+// when the event is a normal race (nothing in the game's own menus offers 3, so one that is there is left over from an earlier event).
+func (w *World) modeOptions(size int, payload bits.Int) (int, bits.Int, error) {
+	et, err := gameopts.EndConditionType(size, payload)
+	if err != nil {
+		return 0, nil, err
+	}
+	switch {
+	case w.LastMan && (et == nil || *et != gameopts.EndConditionElimination):
+		return gameopts.ForceEndCondition(size, payload, gameopts.EndConditionElimination)
+	case !w.LastMan && et != nil && *et == gameopts.EndConditionElimination:
+		return gameopts.ForceEndCondition(size, payload, 1)
+	}
+	return size, payload, nil
+}
+
+// applyMode writes the game type into the stored lobby options.
+func (w *World) applyMode() {
+	if w.GameOptions == nil || w.Roadtrip {
+		return
+	}
+	size, payload, err := w.modeOptions(w.GameOptions.Size, w.GameOptions.Payload)
+	if err != nil {
+		w.Warnf("event options: the game type could not be written into the options (%v); the options stay", err)
+		return
+	}
+	w.GameOptions = &gameopts.Options{Size: size, Payload: payload}
+	if et, err := gameopts.EndConditionType(size, payload); err == nil && et != nil {
+		w.FreeRoamEndCondition = int64(*et)
+	} else if !w.LastMan && w.FreeRoamEndCondition == gameopts.EndConditionElimination {
+		w.FreeRoamEndCondition = 1
+	}
+}
+
+// lastManRacers is the number of racers a start would take now: the leader and every client that reported Ready.
+func (w *World) lastManRacers(leader *Peer) int {
+	n := 1
+	for _, q := range w.Peers.Values() {
+		if q != leader && q.Connected && q.ConsoleVars[4] {
+			n++
+		}
+	}
+	return n
+}
+
+// checkLastManStart runs at the event start: with fewer than LastManMinPlayers racers the event is a normal race (the options go out again).
+func (w *World) checkLastManStart(leader *Peer) {
+	if !w.LastMan || w.Roadtrip {
+		return
+	}
+	if n := w.lastManRacers(leader); n < LastManMinPlayers {
+		w.SetLastMan(false, leader, fmt.Sprintf("only %d racer(s), Last Man Standing needs %d", n, LastManMinPlayers), false)
+		w.applyMode()
+		w.NotifyPlayer(leader, "lastman", 10, fmt.Sprintf("Last Man Standing needs %d racers: this one runs as a normal race.", LastManMinPlayers))
+	}
+}
+
+// lastManTick is the end rule of a Last Man Standing race: it ends when one racer is left, nobody is, or the time cap passes.
+func (w *World) lastManTick(now float64) {
+	ev := w.Event
+	st := ev.LastMan
+	var laps []int
+	var out []bool
+	alive := 0
+	for _, q := range ev.People {
+		l := 0
+		if ev.Laps != nil {
+			l, _ = ev.Laps.Get(q)
+		}
+		gone := !q.Connected || ev.Finished.Has(q) || ev.Quit[q]
+		laps = append(laps, l)
+		out = append(out, gone)
+		if !gone {
+			alive++
+		}
+	}
+	s := lastManSurvivors(laps, out)
+	if s != st.Survivors {
+		st.Survivors = s
+		w.Logf("last man standing: %d of %d racer(s) still in (laps %v)", s, len(laps), laps)
+	}
+	if s <= 1 && st.EndAt == nil {
+		t := now + lastManEndDelay
+		st.EndAt = &t
+	}
+	switch {
+	case st.EndAt != nil && now >= *st.EndAt:
+		w.EndRace("last man standing: one racer left")
+	case alive == 0:
+		w.EndRace("last man standing: nobody left in the race")
+	case ev.RacingSince != 0 && now-ev.RacingSince > lastManMaxSeconds:
+		w.EndRace("last man standing: time cap")
+	}
+}

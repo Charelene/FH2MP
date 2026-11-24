@@ -28,6 +28,16 @@
  * is started the row's function hands the leader's choice to eventopts_sync.inc, which says it to the server for a few seconds; the server
  * makes it the event's setting and tells every game of the session. FH2MP_NO_EVENTOPTS=1 turns the row and the channel off.
  *
+ * The Game Type row (Last Man Standing, the game's cut Elimination mode; native/internal/game/lastman.go): on a circuit race's screen only, the
+ * same row with "Normal Race" (the default, every time) and "Last Man Standing", added before Modded cars so it sits above it. The game's own
+ * screens have a Game Type row on the playground screen only (King, Infection), none on a race. Which kind of screen this is, is what the
+ * builder switches on (the int at +0x758 of the object the page's weak pointer at +0x418 holds, read the way the builder reads it): 0 = the
+ * branch that makes Car Class, Teams, Weather, Time of Day, Collisions and Laps (a circuit), 2 = the same without Laps (point to point),
+ * 5 = the playground branch with its own Game Type row [C: the branches; I: that 0 and 2 are circuit and point to point]. The row's setting is
+ * said to the server like the Modded cars row's (byte 53 of the request, eventopts_sync.inc) and the server writes end condition 3 into the
+ * lobby's options. A screen that is not a circuit says Normal Race. The first screens of each kind are logged with the number the builder
+ * switched on, so a game shows whether the reading is right.
+ *
  * The row while the screen is open [C: disassembly]. A row's SelectedIndex is set through one function, the property's setter +d91c40
  * (property, row, boxed value: it stores the int at row+0x78 and raises the change). It is hooked: when the row it sets is ours (the pointer
  * kept from the builder, and its function still ours) the new setting goes to eventopts_sync.inc at once, so the server, and through it the
@@ -68,6 +78,11 @@
 #define EVO_ROW_SELECTED 0x78u
 #define EVO_ROW_FN_IMPL 0xa0u            /* the row's function: the pointer to its wrapper, whose +8 is the plain function */
 #define EVO_PAGE_ROWS 0x410u
+#define EVO_PAGE_EVENT 0x418u            /* the page's TWeakPtr to the activation the screen is for: the object, then its control block (strong count at +8) */
+#define EVO_KIND 0x758u                  /* int in that object, what the builder switches on [C: disassembly; the meaning I]: 0 circuit (its rows end with Laps), 2 point to point, 5 playground */
+#define EVO_KIND_OTHER 0x738u            /* int in that object: 0x24 takes the builder's three-row branch (Car Class, Teams, Collisions) */
+#define EVO_KIND_CIRCUIT 0
+#define EVO_KIND_THREE_ROWS 0x24
 #define EVO_LIST_SIZE 0x58u
 #define EVO_COUNT 0x10u
 
@@ -107,6 +122,8 @@ static evo_builder_fn g_evo_builder_orig;
 static const unsigned char *g_evo_img;
 static volatile LONG g_evo_added, g_evo_started, g_evo_no_rows, g_evo_wrenches;
 static void *volatile g_evo_row;   /* our row on the Event Options that is open (never used as an object: only compared and read safely) */
+static void *volatile g_evo_mode_row;   /* our Game Type row on it, NULL: none */
+static volatile LONG g_evo_mode_rows, g_evo_mode_started, g_evo_kinds_told;
 
 static void evo_release(void *object)
 {
@@ -139,6 +156,23 @@ static void evo_on_start(void *launch_options, int index)
     }
 }
 
+/* The Game Type row's function: the game calls it with the row's SelectedIndex when the leader starts the event. */
+static void evo_on_mode_start(void *launch_options, int index)
+{
+    LONG n = InterlockedIncrement(&g_evo_mode_started);
+    (void)launch_options;
+    g_evo_mode_row = NULL;
+    evo_mode_chose(index == 1);
+    if (n <= 20 || n % 100 == 0) {
+        log_begin();
+        log_raw("eventopts: the leader started an event as ");
+        log_raw(index == 1 ? "Last Man Standing" : "a normal race");
+        log_raw(" (#");
+        log_dec((unsigned long)n);
+        log_raw("); the server is told\n");
+    }
+}
+
 /* A choice list of `n` texts, made as EnumDataSource<PlaygroundTypeOptions>'s constructor makes its own. -> the list, holding one count. */
 static void *evo_choices(const char *const *texts, int n)
 {
@@ -165,12 +199,61 @@ static void *evo_choices(const char *const *texts, int n)
     return list;
 }
 
-/* Adds the row to the page's rows. -> 1 added. */
+/* Adds one row with two choices (the first is the default) to the page's rows, made as the game's builder makes its own. -> the row (only for
+ * comparing: the collection holds it), NULL when none was added. */
+static void *evo_add_choice_row(void *collection, const char *title_text, const char *const *choices, int n, void (*on_start)(void *, int))
+{
+    void *list, *name = NULL, *title = NULL, *row = NULL;
+    struct evo_fn fn;
+
+    list = evo_choices(choices, n);
+    if (!list) {
+        return NULL;
+    }
+    g_evo.make_string(&name, title_text, -1);
+    g_evo.text_from(&title, &name);
+    fn.vtable = g_evo.fn_vtable;
+    fn.fn = on_start;
+    fn.unused = NULL;
+    fn.impl = &fn;
+    g_evo.make_row(&row, &title, 0, &list, &fn);   /* takes the function out of `fn` */
+    if (row) {
+        g_evo.add_row(collection, row);
+    }
+    evo_release(row);
+    evo_release(title);
+    evo_release_string(name);
+    evo_release(list);
+    return row;
+}
+
+/* 1 when this screen is for a closed circuit race (the builder's branch that ends its rows with Laps), the only place Last Man Standing is
+ * offered: the game's own preset for the mode filters tracks to circuits (GameOptionPresets.xml, TrackFilterType Circuit). *kind gets what the
+ * builder switches on (-1 when it could not be read). Read the way the builder reads it: through the page's weak pointer, only while the
+ * control block still has a strong count. */
+static int evo_is_circuit(const void *page, int *kind)
+{
+    void *weak[2] = {NULL, NULL};
+    int strong = 0, k = -1, other = 0;
+
+    *kind = -1;
+    if (!page || !read_game_memory((const unsigned char *)page + EVO_PAGE_EVENT, weak, sizeof weak) || !weak[0] || !weak[1] ||
+        !read_game_memory((const unsigned char *)weak[1] + 8, &strong, sizeof strong) || strong <= 0 ||
+        !read_game_memory((const unsigned char *)weak[0] + EVO_KIND, &k, sizeof k) ||
+        !read_game_memory((const unsigned char *)weak[0] + EVO_KIND_OTHER, &other, sizeof other)) {
+        return 0;
+    }
+    *kind = k;
+    return k == EVO_KIND_CIRCUIT && other != EVO_KIND_THREE_ROWS;
+}
+
+/* Adds our rows to the page's rows: Game Type (circuit races only), then Modded cars. -> 1 when the Modded cars row is there. */
 static int evo_add_row(void *page)
 {
-    static const char *const choices[2] = {"Not allowed", "Allowed"};
-    void *collection = NULL, *list, *name = NULL, *title = NULL, *row = NULL;
-    struct evo_fn fn;
+    static const char *const modded[2] = {"Not allowed", "Allowed"};
+    static const char *const modes[2] = {"Normal Race", "Last Man Standing"};
+    void *collection = NULL, *row;
+    int kind;
 
     if (!page || !read_game_memory((const unsigned char *)page + EVO_PAGE_ROWS, &collection, sizeof collection) || !collection) {
         if (InterlockedIncrement(&g_evo_no_rows) == 1) {
@@ -179,25 +262,26 @@ static int evo_add_row(void *page)
         }
         return 0;
     }
-    list = evo_choices(choices, 2);
-    if (!list) {
-        return 0;
+    g_evo_mode_row = NULL;
+    if (evo_is_circuit(page, &kind)) {
+        g_evo_mode_row = evo_add_choice_row(collection, "Game Type", modes, 2, evo_on_mode_start);
+        if (g_evo_mode_row) {
+            LONG n = InterlockedIncrement(&g_evo_mode_rows);
+            if (n <= 20 || n % 100 == 0) {
+                log_begin();
+                log_raw("eventopts: a circuit race: the Game Type row (Normal Race, Last Man Standing) is on Event Options (#");
+                log_dec((unsigned long)n);
+                log_raw(")\n");
+            }
+        }
+    } else if (InterlockedIncrement(&g_evo_kinds_told) <= 8) {
+        log_begin();
+        log_raw("eventopts: this Event Options has no Game Type row, it is not a circuit race (builder kind ");
+        log_dec((unsigned long)(kind < 0 ? 0xffffffffu : (unsigned)kind));
+        log_raw(kind < 0 ? ", not readable)\n" : ")\n");
     }
-    g_evo.make_string(&name, "Modded cars", -1);
-    g_evo.text_from(&title, &name);
-    fn.vtable = g_evo.fn_vtable;
-    fn.fn = evo_on_start;
-    fn.unused = NULL;
-    fn.impl = &fn;
-    g_evo.make_row(&row, &title, 0, &list, &fn);   /* takes the function out of `fn` */
-    if (row) {
-        g_evo.add_row(collection, row);
-        g_evo_row = row;
-    }
-    evo_release(row);
-    evo_release(title);
-    evo_release_string(name);
-    evo_release(list);
+    row = evo_add_choice_row(collection, "Modded cars", modded, 2, evo_on_start);
+    g_evo_row = row;
     return row != NULL;
 }
 
@@ -228,10 +312,13 @@ static void *evo_selected_hook(void *property, void *row, void *value)
 {
     void *ret = g_evo_selected_orig(property, row, value), *impl = NULL, *fn = NULL;
     int index = -1;
-    if (row && row == g_evo_row && read_game_memory((const unsigned char *)row + EVO_ROW_FN_IMPL, &impl, sizeof impl) && impl &&
-        read_game_memory((const unsigned char *)impl + 8, &fn, sizeof fn) && fn == (void *)evo_on_start &&
-        read_game_memory((const unsigned char *)row + EVO_ROW_SELECTED, &index, sizeof index)) {
-        evo_row_set(index);
+    if (row && (row == g_evo_row || row == g_evo_mode_row) && read_game_memory((const unsigned char *)row + EVO_ROW_FN_IMPL, &impl, sizeof impl) && impl &&
+        read_game_memory((const unsigned char *)impl + 8, &fn, sizeof fn) && read_game_memory((const unsigned char *)row + EVO_ROW_SELECTED, &index, sizeof index)) {
+        if (row == g_evo_row && fn == (void *)evo_on_start) {
+            evo_row_set(index);
+        } else if (row == g_evo_mode_row && fn == (void *)evo_on_mode_start) {
+            evo_mode_set(index);
+        }
     }
     return ret;
 }

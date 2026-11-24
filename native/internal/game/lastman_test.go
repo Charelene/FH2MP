@@ -1,0 +1,229 @@
+package game
+
+import (
+	"strings"
+	"testing"
+
+	"fh2mp/internal/bits"
+	"fh2mp/internal/gameopts"
+	"fh2mp/internal/omap"
+)
+
+// The count of CEliminationEndCondition's update (game+0x996b70) as read from the decompile: after r laps by the field, the r slowest are out.
+func TestLastManSurvivors(t *testing.T) {
+	cases := []struct {
+		name string
+		laps []int
+		out  []bool
+		want int
+	}{
+		{"start", []int{0, 0, 0, 0}, []bool{false, false, false, false}, 4},
+		{"two of four past lap one", []int{1, 1, 0, 0}, []bool{false, false, false, false}, 4},
+		{"three of four past lap one: the straggler is out", []int{1, 1, 1, 0}, []bool{false, false, false, false}, 3},
+		{"all past lap one: the last across is out", []int{1, 1, 1, 1}, []bool{false, false, false, false}, 3},
+		{"two laps done by three, one behind", []int{2, 2, 2, 1}, []bool{false, false, false, false}, 2},
+		{"three of three: one straggler leaves two", []int{1, 1, 0}, []bool{false, false, false}, 2},
+		{"three racers, lap two done by one: one left", []int{2, 1, 0}, []bool{false, false, false}, 1},
+		{"a racer that left counts as out", []int{1, 1, 1}, []bool{false, false, true}, 2},
+		{"alone", []int{0}, []bool{false}, 1},
+	}
+	for _, c := range cases {
+		if got := lastManSurvivors(c.laps, c.out); got != c.want {
+			t.Errorf("%s: %d survivors, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+func lastManOptions(t *testing.T, w *World) {
+	t.Helper()
+	size, payload, err := gameopts.EncodeFields(map[int]gameopts.Field{30: {Width: 8, Value: bits.FromUint64(255)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	size, payload, laps, err := gameopts.BoundedLaps(size, payload, 3, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.GameOptions = &gameopts.Options{Size: size, Payload: payload}
+	w.FreeRoamLaps = laps
+}
+
+func endType(t *testing.T, o *gameopts.Options) uint64 {
+	t.Helper()
+	et, err := gameopts.EndConditionType(o.Size, o.Payload)
+	if err != nil || et == nil {
+		t.Fatalf("no end condition in the options (%v)", err)
+	}
+	return *et
+}
+
+// The end condition goes into the lobby's options with the leader's pick, keeps the lap count, and goes out again with the event.
+func TestLastManWritesEndConditionAndTakesItBack(t *testing.T) {
+	r := newModsRig(t, 3, false)
+	w, leader := r.w, r.peers[0]
+	lastManOptions(t, w)
+	_, lapBefore, _ := gameopts.LapField(w.GameOptions.Size, w.GameOptions.Payload)
+	if endType(t, w.GameOptions) != 1 {
+		t.Fatal("the test options do not start as a laps race")
+	}
+	w.SetLastMan(true, leader, "test", true)
+	if endType(t, w.GameOptions) != gameopts.EndConditionElimination || w.FreeRoamEndCondition != gameopts.EndConditionElimination {
+		t.Fatalf("Last Man Standing did not write end condition 3: type %d, stored %d", endType(t, w.GameOptions), w.FreeRoamEndCondition)
+	}
+	if _, lapAfter, _ := gameopts.LapField(w.GameOptions.Size, w.GameOptions.Payload); lapBefore == nil || lapAfter == nil || *lapBefore != *lapAfter {
+		t.Fatal("the lap count changed with the game type")
+	}
+	if !strings.Contains(strings.Join(r.log, "\n"), "event options: the event of leader owner 1 is Last Man Standing (test)") {
+		t.Fatalf("no line for the pick: %q", r.log)
+	}
+	// the leader's own game writes its options again (it knows nothing of end condition 3): 3 stays
+	size, payload, err := gameopts.EncodeFields(map[int]gameopts.Field{gameopts.EndConditionID: {Width: 3, Value: bits.FromUint64(1)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	size, payload, err = gameopts.Merge(w.GameOptions, size, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size, payload, err = w.modeOptions(size, payload); err != nil {
+		t.Fatal(err)
+	}
+	if endType(t, &gameopts.Options{Size: size, Payload: payload}) != gameopts.EndConditionElimination {
+		t.Fatal("a later write of the leader's laps end condition undid the game type")
+	}
+	w.EndEvent("test", false)
+	if w.LastMan || endType(t, w.GameOptions) != 1 || w.FreeRoamEndCondition != 1 {
+		t.Fatalf("the event's game type outlived it: LastMan %v, type %d, stored %d", w.LastMan, endType(t, w.GameOptions), w.FreeRoamEndCondition)
+	}
+}
+
+// Fewer than three racers: the start runs as a normal race, and the options say so.
+func TestLastManNeedsThreeRacers(t *testing.T) {
+	r := newModsRig(t, 3, false)
+	w, leader := r.w, r.peers[0]
+	lastManOptions(t, w)
+	w.SetLastMan(true, leader, "test", true)
+	for _, p := range r.peers {
+		p.Entered = true
+	}
+	r.peers[1].ConsoleVars[4] = true // one other racer is ready: two racers
+	w.checkLastManStart(leader)
+	if w.LastMan || endType(t, w.GameOptions) != 1 {
+		t.Fatalf("a two-racer event stayed Last Man Standing: %v, type %d", w.LastMan, endType(t, w.GameOptions))
+	}
+	w.SetLastMan(true, leader, "test", true)
+	r.peers[2].ConsoleVars[4] = true
+	w.checkLastManStart(leader)
+	if !w.LastMan {
+		t.Fatal("a three-racer event was turned into a normal race")
+	}
+}
+
+// The race ends when one racer is left (after the game's own delay), not at the first finisher.
+func TestLastManRaceEnd(t *testing.T) {
+	r := newLoadRig(t, 3)
+	w := r.w
+	ev := w.Event
+	w.LastMan = true
+	ev.LastMan = &LastManState{Survivors: -1}
+	ev.Laps = omap.New[*Peer, int]()
+	w.advanceEvent(ev, StageGrid, "test")
+	w.advanceEvent(ev, StageRacing, "test")
+	ev.RacingSince = r.clk.t
+	for _, p := range r.peers {
+		p.LastRx = r.clk.t
+	}
+	// the first racer finishes lap two while the others are on lap one and zero: two are behind it
+	ev.Laps.Set(r.peers[0], 2)
+	ev.Laps.Set(r.peers[1], 1)
+	ev.Laps.Set(r.peers[2], 0)
+	w.CheckRaceEnd(r.clk.t)
+	if ev.Over || ev.LastMan.EndAt == nil {
+		t.Fatalf("one survivor did not schedule the end: over %v, end %v", ev.Over, ev.LastMan.EndAt)
+	}
+	// a first finisher (final score keyframe) must not end the race the old way
+	ev.Finished.Set(r.peers[1], r.clk.t)
+	w.CheckRaceEnd(r.clk.t + 1)
+	if ev.Over {
+		t.Fatal("the race ended before the game's win delay")
+	}
+	w.CheckRaceEnd(r.clk.t + lastManEndDelay + 0.1)
+	if !ev.Over {
+		t.Fatal("the race did not end after the delay")
+	}
+}
+
+// The event with the stock end rules: a Last Man Standing race with a long way to go is not ended by the first finisher plus 30 s.
+func TestLastManIgnoresFirstFinisherLimit(t *testing.T) {
+	r := newLoadRig(t, 4)
+	w := r.w
+	ev := w.Event
+	w.LastMan = true
+	ev.LastMan = &LastManState{Survivors: -1}
+	ev.Laps = omap.New[*Peer, int]()
+	w.advanceEvent(ev, StageGrid, "test")
+	w.advanceEvent(ev, StageRacing, "test")
+	ev.RacingSince = r.clk.t
+	for _, p := range r.peers {
+		p.LastRx = r.clk.t
+		ev.Laps.Set(p, 1)
+	}
+	ev.Finished.Set(r.peers[0], r.clk.t)
+	w.CheckRaceEnd(r.clk.t + RaceLastFinisherSecs + 5)
+	if ev.Over {
+		t.Fatal("the first-finisher limit ended a Last Man Standing race")
+	}
+}
+
+// The Game Type byte of the event options request (byte 53) is the leader's pick: counted at its race request, or when it arrives while that
+// request is pending; anyone else's is ignored, and an old shim (byte 0) means a normal race.
+func TestEventoptsGameType(t *testing.T) {
+	r := newModsRig(t, 2, false)
+	w, lead, guest := r.w, r.peers[0], r.peers[1]
+	lastManOptions(t, w)
+	send := func(i int, seq uint64, mode byte) {
+		p := r.peers[i]
+		req := eventoptsTestRequest(r.keys[i], modsVecEpoch, p.Xuid, seq, eventoptsNone)
+		req[53] = mode
+		r.hub.Handle(signed(req[:eventoptsBase], r.keys[i]), p.Addr)
+	}
+	// the pick first, then the request
+	r.clk.t++
+	send(0, 1, 1)
+	if w.LastMan || !lead.wantsLastMan(r.clk.t) {
+		t.Fatalf("a pick with no race requested changed the world (%v) or was not kept", w.LastMan)
+	}
+	w.SetLastMan(lead.wantsLastMan(r.clk.t), lead, "its Game Type at the race request", false)
+	if !w.LastMan {
+		t.Fatal("the pick did not count at the race request")
+	}
+	r.clk.t += eventoptsFresh + 1
+	if lead.wantsLastMan(r.clk.t) {
+		t.Fatal("a pick counts for a race requested long after it")
+	}
+	// the request first, then the pick, and Normal Race back again
+	w.EndEvent("test", false)
+	w.PendingRace = &PendingRace{r.clk.t + 10, lead}
+	r.clk.t++
+	send(0, 2, 1)
+	if !w.LastMan || endType(t, w.GameOptions) != gameopts.EndConditionElimination {
+		t.Fatalf("the pick after the request: world %v, end condition %d", w.LastMan, endType(t, w.GameOptions))
+	}
+	r.clk.t++
+	send(0, 3, 0)
+	if w.LastMan || endType(t, w.GameOptions) != 1 {
+		t.Fatalf("Normal Race after the request: world %v, end condition %d", w.LastMan, endType(t, w.GameOptions))
+	}
+	// somebody who is not the pending leader cannot change it
+	r.clk.t++
+	send(1, 1, 1)
+	if w.LastMan || guest.Eventopts.Mode != 1 {
+		t.Fatalf("a non-leader's pick changed the world: %v", w.LastMan)
+	}
+	// no game type said: nothing changes, and old shims (byte 0) are Normal Race
+	r.clk.t++
+	send(0, 4, eventoptsModeNone)
+	if lead.Eventopts.Mode != 0 {
+		t.Fatalf("a request without a game type forgot the pick: mode %d", lead.Eventopts.Mode)
+	}
+}

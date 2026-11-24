@@ -81,6 +81,16 @@ func (w *World) EndEvent(why string, keepLeader bool) {
 	w.Event = nil
 	w.PendingRace = nil
 	w.ModdedCars = false
+	if w.LastMan {
+		// the game type belongs to this event: the lobby's options go back to a normal race (end condition 3 out) for whoever sets up next
+		w.LastMan = false
+		w.applyMode()
+		for _, q := range w.Peers.Values() {
+			if q.Connected {
+				w.SendGameOptions(q, nil)
+			}
+		}
+	}
 	if !keepLeader {
 		former := w.Leader
 		if former == nil {
@@ -567,6 +577,7 @@ func (w *World) AcceptRequestedOptions(peer *Peer) {
 	if et, err := gameopts.EndConditionType(size, payload); err == nil && et != nil {
 		w.FreeRoamEndCondition = int64(*et)
 	}
+	w.applyMode()
 	peer.GoptsPending = nil
 	rule, _ := gameopts.CarRule(w.GameOptions)
 	w.Logf("%d GameOptions accepted from race requester: class/PI (%d, %d, %d)", peer.Addr.Port, rule.Class, rule.Min, rule.Max)
@@ -951,6 +962,9 @@ func (w *World) StartEvent(leader *Peer) { w.StartEventWith(leader, nil) }
 // StartEventWith starts the event with participants chosen elsewhere (a Car Meet Showdown's racers, the leader first); nil = StartEvent's
 // choice.
 func (w *World) StartEventWith(leader *Peer, chosen []*Peer) {
+	if chosen == nil {
+		w.checkLastManStart(leader)
+	}
 	if !w.Roadtrip {
 		opt := w.GameOptions
 		if opt == nil {
@@ -965,6 +979,7 @@ func (w *World) StartEventWith(leader *Peer, chosen []*Peer) {
 			if et, err := gameopts.EndConditionType(size, payload); err == nil && et != nil {
 				w.FreeRoamEndCondition = int64(*et)
 			}
+			w.applyMode()
 			for _, q := range w.Peers.Values() {
 				if q.Connected {
 					w.SendGameOptions(q, nil)
@@ -1054,6 +1069,11 @@ func (w *World) StartEventWith(leader *Peer, chosen []*Peer) {
 	if !w.Roadtrip {
 		rule, _ := gameopts.CarRule(w.GameOptions)
 		ev.CarRule = &rule
+	}
+	if w.LastMan && !w.Roadtrip {
+		ev.LastMan = &LastManState{Survivors: -1}
+		ev.NumLaps = nil
+		w.Logf("last man standing: event with %d racer(s), end condition %d (Elimination); it ends when one racer is left", len(people), gameopts.EndConditionElimination)
 	}
 	mode := -1
 	if w.Roadtrip && w.RtWinner >= 0 && w.RtGamedb != "" {
@@ -1618,6 +1638,10 @@ func (w *World) CheckRaceEnd(now float64) {
 		return
 	}
 	w.StartResendTick(now)
+	if ev.LastMan != nil {
+		w.lastManTick(now) // the stock end rules (first finisher + 30 s) would end an Elimination race early
+		return
+	}
 	if ev.Tag != nil {
 		var people []*Peer
 		for _, q := range ev.People {

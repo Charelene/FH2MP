@@ -457,6 +457,22 @@ func BoundedLaps(size int, payload bits.Int, def int64, fixed *int64, defaultEnd
 	return size, payload, laps, nil
 }
 
+// EndConditionElimination is EndConditionType 3 (enum registration game+0x112a50): the game's own race-style Elimination end condition
+// (CEliminationEndCondition game+0x97d0e0), which the server offers as Last Man Standing.
+const EndConditionElimination = 3
+
+// ForceEndCondition writes the end condition type into the options, leaving every other variable as it is (the lap count included).
+func ForceEndCondition(size int, payload bits.Int, condition uint64) (int, bits.Int, error) {
+	if condition < 1 || condition > 6 {
+		return 0, nil, bad("invalid GameOptions end condition")
+	}
+	li, err := lapFields(size, payload)
+	if err != nil {
+		return 0, nil, err
+	}
+	return writeField(size, payload, li.endOffset, EndConditionID, 3, condition, li.endType != nil)
+}
+
 // NumTeams is num_teams: NumTeams the leader chose, or ok=false when the options do not carry it.
 func NumTeams(size int, payload bits.Int) (uint64, bool) {
 	for o := 0; o <= size-(2*IDBits+2); o++ {

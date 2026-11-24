@@ -433,6 +433,9 @@ func (w *World) ReleaseOptions(peer *Peer, why string) {
 	}
 	if w.GameOptionsOwner == peer {
 		w.GameOptionsOwner = nil
+		if w.Event == nil {
+			w.LastMan = false // the pending event was cancelled: its game type goes with it (lastman.go)
+		}
 	}
 	if !(peer.Connected && peer.Entered) {
 		return

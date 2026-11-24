@@ -211,6 +211,7 @@ type Event struct {
 	GoMs                 uint64         // the start time MsgStartRace carried; a resend carries the same one
 	RaceHeard            map[*Peer]bool // participants that sent a score message since the start (they have the start message)
 	StartResends         int            // resend rounds done (StartResendSeconds)
+	LastMan              *LastManState  // Last Man Standing: the end rule state (lastman.go); nil in every other event
 }
 
 // Gm is the Car Meet game-mode invite state.
@@ -334,6 +335,7 @@ type World struct {
 	FreeRoamEndCondition int64
 	Event                *Event
 	ModdedCars           bool // the leader allowed car packs' own cars in the pending or running event (eventopts.go)
+	LastMan              bool // the leader picked Last Man Standing for the pending or running event (lastman.go)
 
 	raceClock    [2]int64
 	raceProgress struct {

@@ -479,6 +479,9 @@ loop:
 				peer.DupRequests++
 			}
 			busy := w.CloseFinishedEvent()
+			if !w.Roadtrip {
+				w.SetLastMan(peer.wantsLastMan(w.Mono()), peer, "its Game Type at the race request", false)
+			}
 			w.AcceptRequestedOptions(peer)
 			if !w.Roadtrip {
 				w.GameOptionsOwner = peer

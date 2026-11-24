@@ -204,10 +204,14 @@ static void wire(char **argv)
     for (i = 0; i < 32; i++) key[i] = (unsigned char)i;
     for (i = 0; i < 16; i++) epoch[i] = (unsigned char)(16 + i);
     n = read_hex(argv[1], want, sizeof want);
-    eo_request(got, key, 0x9000123456789ull, 9, epoch, 1);
+    eo_request(got, key, 0x9000123456789ull, 9, epoch, 1, 0);
     CHECK(n == EO_REQUEST && !memcmp(got, want, EO_REQUEST));
-    eo_request(got, key, 0x9000123456789ull, 9, epoch, 7);
+    eo_request(got, key, 0x9000123456789ull, 9, epoch, 7, 0);
     CHECK(got[52] == EO_NONE);                                             /* anything but 0 or 1 is said as "nothing" */
+    eo_request(got, key, 0x9000123456789ull, 9, epoch, 0, 1);
+    CHECK(got[52] == 0 && got[53] == 1);                                    /* the game type rides in byte 53 */
+    eo_request(got, key, 0x9000123456789ull, 9, epoch, 0, 9);
+    CHECK(got[53] == EO_NONE);
     n = read_hex(argv[2], reply, sizeof reply);
     CHECK(eo_response(reply, n, key, 0x9000123456789ull, 9, 8, epoch, &flags) && flags == 0);
     n = read_hex(argv[3], reply, sizeof reply);
@@ -231,6 +235,7 @@ int main(int argc, char **argv)
     struct object *row, *title, *list;
     int i;
 
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 5) { printf("usage: test.exe <request vector> <reply 0 vector> <reply 1 vector> <reply 2 vector>\n"); return 2; }
     wire(argv);
 
@@ -356,6 +361,74 @@ int main(int argc, char **argv)
     CHECK(g_row_count == 1);
     drop_rows();
     CHECK(g_live_objects == 0 && g_live_strings == 0);
+
+    /* the Game Type row: only on a circuit race's screen (the builder's kind 0), above Modded cars, said to the server like it */
+    {
+        static unsigned char activation[0x800];
+        static int block[4];
+        void *weak[2] = {activation, block};
+        struct object *mode, *modded;
+        g_alloc_fails = 0;
+        memcpy(page + EVO_PAGE_EVENT, weak, sizeof weak);
+        block[2] = 1;                                                                   /* the control block's strong count */
+        *(int *)(activation + EVO_KIND) = 2;                                            /* point to point */
+        evo_builder_hook(page, NULL, NULL, NULL);
+        CHECK(g_row_count == 2 && g_evo_mode_row == NULL && strstr(g_log, "no Game Type row, it is not a circuit race (builder kind 2)") != NULL);
+        drop_rows();
+        *(int *)(activation + EVO_KIND) = 5;                                            /* the playground screen has its own Game Type row */
+        evo_builder_hook(page, NULL, NULL, NULL);
+        CHECK(g_row_count == 2 && g_evo_mode_row == NULL);
+        drop_rows();
+        *(int *)(activation + EVO_KIND) = 0;
+        *(int *)(activation + EVO_KIND_OTHER) = EVO_KIND_THREE_ROWS;                    /* the builder's other branch has no Laps */
+        evo_builder_hook(page, NULL, NULL, NULL);
+        CHECK(g_row_count == 2 && g_evo_mode_row == NULL);
+        drop_rows();
+        *(int *)(activation + EVO_KIND_OTHER) = 0;
+        block[2] = 0;                                                                   /* the activation is gone: nothing readable */
+        evo_builder_hook(page, NULL, NULL, NULL);
+        CHECK(g_row_count == 2 && g_evo_mode_row == NULL && strstr(g_log, "not readable") != NULL);
+        drop_rows();
+        block[2] = 1;
+        evo_builder_hook(page, NULL, NULL, NULL);                                       /* a circuit */
+        CHECK(g_row_count == 3 && !strcmp(g_rows[0]->text, "Car Class"));
+        mode = g_rows[1];
+        modded = g_rows[2];
+        CHECK(g_evo_mode_row == mode && g_evo_row == modded && strstr(g_log, "a circuit race: the Game Type row") != NULL);
+        CHECK(mode->kind == K_ROW && mode->selected == 0 && mode->count == 1);
+        CHECK(!strcmp(((struct object *)mode->parts[0])->text, "Game Type") && !strcmp(((struct object *)modded->parts[0])->text, "Modded cars"));
+        list = mode->parts[1];
+        CHECK(list->n == 2 && !strcmp(((struct object *)list->parts[0])->text, "Normal Race") &&
+              !strcmp(((struct object *)list->parts[1])->text, "Last Man Standing") &&
+              ((struct object *)list->parts[1])->value == 1);
+        CHECK(g_live_strings == 0);
+        /* Normal Race to begin with, every time; a change of our row is said at once, the other row's change is not the game type */
+        CHECK(evo_mode_to_say(g_now) == 0 && evo_choice_to_say(g_now) == 0);
+        InterlockedExchange(&g_evo_send_now, 0);
+        set_row(mode, 1);
+        CHECK(evo_mode_to_say(g_now) == 1 && evo_choice_to_say(g_now) == 0 && g_evo_send_now);
+        InterlockedExchange(&g_evo_send_now, 0);
+        set_row(modded, 1);
+        CHECK(evo_mode_to_say(g_now) == 1 && evo_choice_to_say(g_now) == 1);
+        set_row(mode, 0);
+        CHECK(evo_mode_to_say(g_now) == 0);
+        set_row(g_rows[0], 1);
+        CHECK(evo_mode_to_say(g_now) == 0);                                              /* the game's own row is nobody's business */
+        set_row(mode, 1);
+        /* the leader starts the event: the choice is said for a while after, then no more; a new screen starts at Normal Race */
+        mode->fn.fn(NULL, 1);
+        modded->fn.fn(NULL, 0);
+        CHECK(g_evo_mode_row == NULL && strstr(g_log, "started an event as Last Man Standing (#1)") != NULL);
+        CHECK(evo_mode_to_say(g_now) == 1 && evo_mode_to_say(g_now + EVO_SAY_MS) == 1 && evo_mode_to_say(g_now + EVO_SAY_MS + 1) == EO_NONE);
+        mode->fn.fn(NULL, 0);
+        CHECK(evo_mode_to_say(g_now) == 0 && strstr(g_log, "started an event as a normal race (#2)") != NULL);
+        drop_rows();
+        evo_builder_hook(page, NULL, NULL, NULL);
+        CHECK(g_row_count == 3 && evo_mode_to_say(g_now) == 0);
+        drop_rows();
+        memset(page + EVO_PAGE_EVENT, 0, sizeof weak);
+        CHECK(g_live_objects == 0 && g_live_strings == 0);
+    }
 
     printf(failed ? "event options: %d check(s) FAILED\n" : "event options: all checks passed\n", failed);
     return failed != 0;

@@ -308,6 +308,9 @@ func (w *World) handleGameOptions(peer *Peer, addr Addr, mtype, router, oid, seq
 			if e != nil {
 				return e
 			}
+			if size, payload, e = w.modeOptions(size, payload); e != nil {
+				return e
+			}
 			incoming, e := gameopts.Fields(rawSize, rawPayload)
 			if e != nil {
 				return e
@@ -324,7 +327,7 @@ func (w *World) handleGameOptions(peer *Peer, addr Addr, mtype, router, oid, seq
 				}
 				in, inOk := incoming[vid]
 				_, prevOk := previous[vid]
-				if (inOk && !(in.Width == c.Width && in.Value.Equal(c.Value))) || ((vid == 418 || vid == 419) && !inOk && !prevOk) {
+				if (inOk && !(in.Width == c.Width && in.Value.Equal(c.Value))) || ((vid == 418 || vid == 419) && !inOk && !prevOk) || (vid == 418 && w.LastMan) {
 					changed[vid] = c
 				}
 			}

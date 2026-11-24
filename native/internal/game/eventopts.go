@@ -44,6 +44,8 @@ type EventoptsState struct {
 	Seq      uint64
 	At       float64
 	Choice   byte
+	Mode     byte // Game Type row: 0 Normal Race, 1 Last Man Standing, eventoptsModeNone: nothing said
+	ModeAt   float64
 	ChoiceAt float64
 }
 
@@ -58,13 +60,17 @@ func (h *Hub) eventoptsRoutes(only *World) map[uint64]Addr {
 }
 
 // eventoptsStep is the player's state after one request (old: the previous state or nil).
-func eventoptsStep(old *EventoptsState, epoch []byte, seq uint64, now float64, choice byte) *EventoptsState {
-	st := &EventoptsState{Epoch: epoch, Seq: seq, At: now, Choice: eventoptsNone}
+func eventoptsStep(old *EventoptsState, epoch []byte, seq uint64, now float64, choice, mode byte) *EventoptsState {
+	st := &EventoptsState{Epoch: epoch, Seq: seq, At: now, Choice: eventoptsNone, Mode: eventoptsModeNone}
 	if old != nil && bytes.Equal(old.Epoch, epoch) {
 		st.Choice, st.ChoiceAt = old.Choice, old.ChoiceAt
+		st.Mode, st.ModeAt = old.Mode, old.ModeAt
 	}
 	if choice != eventoptsNone {
 		st.Choice, st.ChoiceAt = choice, now
+	}
+	if mode != eventoptsModeNone {
+		st.Mode, st.ModeAt = mode, now
 	}
 	return st
 }
@@ -100,13 +106,13 @@ func (h *Hub) eventoptsHandle(data []byte, addr Addr, only *World) {
 		return
 	}
 	lenField := int(binary.LittleEndian.Uint16(data[9:11]))
-	if lenField != len(data) || data[19] != 1 || (data[52] > 1 && data[52] != eventoptsNone) || data[53] != 0 || !bytes.Equal(data[54:58], []byte{0, 0, 0, 0}) {
+	if lenField != len(data) || data[19] != 1 || (data[52] > 1 && data[52] != eventoptsNone) || (data[53] > 1 && data[53] != eventoptsModeNone) || !bytes.Equal(data[54:58], []byte{0, 0, 0, 0}) {
 		if ok, skipped := sideRate.Allow("eo-malformed", rejectLogSeconds); ok {
 			extra := ""
 			if skipped > 0 {
 				extra = fmt.Sprintf(" (+%d more since the last line)", skipped)
 			}
-			eventoptsLog.Warn(fmt.Sprintf("request with the event options magic is malformed and ignored: length field %d of %d bytes, type %d (expected 1), choice %d (0, 1 or 255), reserved bytes %d and %x (expected 0)%s",
+			eventoptsLog.Warn(fmt.Sprintf("request with the event options magic is malformed and ignored: length field %d of %d bytes, type %d (expected 1), choice %d (0, 1 or 255), game type %d (0, 1 or 255), reserved bytes %x (expected 0)%s",
 				lenField, len(data), data[19], data[52], data[53], data[54:58], extra))
 		}
 		return
@@ -134,7 +140,7 @@ func (h *Hub) eventoptsHandle(data []byte, addr Addr, only *World) {
 	if old != nil && bytes.Equal(old.Epoch, epoch) && (seq <= old.Seq || now-old.At < eventoptsMinInterval) {
 		return
 	}
-	peer.Eventopts = eventoptsStep(old, epoch, seq, now, data[52])
+	peer.Eventopts = eventoptsStep(old, epoch, seq, now, data[52], data[53])
 	if world.Roadtrip {
 		return // Road Trip never takes custom cars: no answer, so the shim shows no row
 	}
@@ -142,8 +148,11 @@ func (h *Hub) eventoptsHandle(data []byte, addr Addr, only *World) {
 	if data[52] != eventoptsNone && world.PendingRace != nil && world.PendingRace.Leader == peer {
 		world.SetModdedCars(data[52] == 1, peer, "its choice arrived after the race request")
 	}
+	if data[53] != eventoptsModeNone && world.PendingRace != nil && world.PendingRace.Leader == peer && world.Event == nil {
+		world.SetLastMan(data[53] == 1, peer, "its Game Type arrived after the race request", true)
+	}
 	reply := append([]byte(nil), data[:eventoptsBase]...)
-	reply[19], reply[52] = 2, 0
+	reply[19], reply[52], reply[53] = 2, 0, 0 // the request's game type byte is not echoed
 	if world.ModdedCars {
 		reply[52] = eventoptsModded
 	}
