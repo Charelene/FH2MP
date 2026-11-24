@@ -427,7 +427,7 @@ static int ef_rescore(unsigned car, const unsigned block[2 + EF_SLOTS], unsigned
 static void ef_judge(unsigned car, unsigned wheel, const unsigned parts[EF_SLOTS], double *ms, ef_verdict *v)
 {
     ef_ops ops = {ef_op_owner, ef_op_stock, ef_op_installs, NULL};
-    unsigned hash = ef_hash(wheel, parts), block[2 + EF_SLOTS];
+    unsigned hash = ef_hash(wheel, parts), block[2 + EF_SLOTS], lightbar = 0;
     LARGE_INTEGER t0, t1;
 
     if (g_ppi_modded_ok) {      /* the event's leader allowed modded cars in Free Roam: the car races as built, not cached */
@@ -445,10 +445,23 @@ static void ef_judge(unsigned car, unsigned wheel, const unsigned parts[EF_SLOTS
     v->car = car;
     v->hash = hash;
     v->kind = (unsigned)ef_fix(car, parts, &ops, v->fixed, &v->changed);
+    if (v->kind == EF_CLEAN || v->kind == EF_FIXED) {
+        unsigned hood = 0;
+        if (v->kind == EF_CLEAN) {
+            memcpy(v->fixed, parts, sizeof v->fixed);
+        }
+        if (ef_lightbar_hood(car, v->fixed, &ops, &hood)) {      /* judged with the stock hood, raced with the lightbar's own */
+            v->kind = EF_FIXED;
+            lightbar = hood;
+        }
+    }
     if (v->kind == EF_FIXED) {
         block[0] = EF_NONE;
         block[1] = wheel;
         memcpy(block + 2, v->fixed, sizeof v->fixed);
+        if (lightbar) {
+            block[2 + EF_HOOD_SLOT] = lightbar;
+        }
         QueryPerformanceCounter(&t0);
         if (!ef_rescore(car, block, &v->klass, &v->pi, v->stat)) {
             v->kind = EF_CANNOT;

@@ -381,7 +381,7 @@ func lmToasts(p *Peer) []string {
 	return out
 }
 
-// No pop-ups: the table and the HUD say who is out and who wins.
+// The game's own pop-ups: who is out (to the others) and who wins.
 func TestLastManPopUps(t *testing.T) {
 	r, w, ev := lmRace(t, 3)
 	a, b, c := r.peers[0], r.peers[1], r.peers[2]
@@ -399,10 +399,11 @@ func TestLastManPopUps(t *testing.T) {
 		}
 	}
 	w.CheckRaceEnd(t0 + 60 + lastManCycleSeconds)
-	for _, p := range []*Peer{a, b, c} {
-		if got := lmToasts(p); len(got) != 0 {
-			t.Fatalf("a pop-up after an elimination: %v", got)
-		}
+	if got := lmToasts(c); len(got) != 0 {
+		t.Fatalf("the eliminated racer got a pop-up: %v", got)
+	}
+	if got := lmToasts(a); len(got) != 1 || got[0] != "Eliminated / Player 3" {
+		t.Fatalf("the others' pop-up: %v", got)
 	}
 	long := lmClip("Ünïcode name that is longer than forty-five bytes for sure!!", lmToastSubMax)
 	if len(long) > lmToastSubMax || !utf8ValidString(long) {

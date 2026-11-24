@@ -6,13 +6,13 @@
  *     true in this mode (its race is ten laps long so that nobody finishes it);
  *   - the corner chip (top right): POS p/r among the racers still in, OUT for one that is out;
  *   - the ring in the middle: the last seconds of the cycle, for the racer in last place only;
- *   - the feed: the pop-ups (who is out, the winner), with the platform's sounds.
  * The game's own HUD stays up: it is not held. All calls are made from the event options worker thread, which the interface allows. The layer is
  * shown while states keep coming (LMH_SILENT_MS) and hidden when they stop; every tick calls hud_status, which is what keeps the layer's lease.
  * Without the interface (a platform older than 2.9.1) the pop-ups go back to the platform's toast (event_options.inc lmp_show) and nothing else shows. */
 #include "fh2mod_hud.h"
+#include "lms_laps.inc"
 
-#define LMH_PARTS (FH2_HUD_PART_CANVAS | FH2_HUD_PART_CHIPS | FH2_HUD_PART_FEED)
+#define LMH_PARTS (FH2_HUD_PART_CANVAS | FH2_HUD_PART_CHIPS)
 #define LMH_LEASE_MS 2500u
 #define LMH_RING_LABEL "ABOUT TO BE ELIMINATED, FLOOR IT!"
 
@@ -83,7 +83,7 @@ static void lmh_init(void)
     canvas.switches = 3;
     g_lmh_canvas = h->add_hud_canvas(g_mod, &canvas);
     g_lmh = h;
-    lmh_log(g_lmh_canvas ? "layer added: card, corner chip, ring and feed" : "layer added, but the canvas was refused: no card (the platform's log says why)");
+    lmh_log(g_lmh_canvas ? "layer added: card, corner chip and countdown" : "layer added, but the canvas was refused: no card (the platform's log says why)");
 }
 
 static int lmh_same(const lmh_view_t *a, const lmh_view_t *b)
@@ -96,6 +96,7 @@ static int lmh_same(const lmh_view_t *a, const lmh_view_t *b)
 static void lmh_on_state(const lms_state_t *s, ULONGLONG now)
 {
     g_lmh_state = *s;
+    InterlockedExchange(&g_lml_laps, s->phase >= 3 ? (LONG)s->tenths : 0);      /* the final lap count rides in the field of the cycle clock (lmtoast.go lmState) */
     g_lmh_at = now;
     g_lmh_have = 1;
 }
@@ -107,6 +108,9 @@ static void lmh_tick(ULONGLONG now)
     unsigned mask, age;
     uint32_t status;
 
+    if (g_lml_laps && (!g_lmh_have || now - g_lmh_at > LMH_SILENT_MS)) {
+        InterlockedExchange(&g_lml_laps, 0);                        /* the server stopped saying it: the game's own lap count again */
+    }
     if (!g_lmh) {
         return;
     }
@@ -130,7 +134,7 @@ static void lmh_tick(ULONGLONG now)
         g_lmh_mask = 0;                                         /* the platform hid it (lease, another mod's layer): show it again */
         memset(&g_lmh_view, 0, sizeof g_lmh_view);
     }
-    mask = FH2_HUD_PART_CHIPS | FH2_HUD_PART_FEED | (g_lmh_canvas ? FH2_HUD_PART_CANVAS : 0) | 0;
+    mask = FH2_HUD_PART_CHIPS | (g_lmh_canvas ? FH2_HUD_PART_CANVAS : 0) | 0;
     if (lmh_same(&v, &g_lmh_view) && mask == g_lmh_mask) {
         return;
     }
@@ -168,25 +172,3 @@ static void lmh_tick(ULONGLONG now)
     g_lmh_view = v;
 }
 
-/* A pop-up (event_options.inc lmp_show): on the feed with a sound; 0 when the layer cannot take it (then the platform's toast does). */
-static int lmh_feed(const lmp_t *t)
-{
-    static const unsigned styles[4] = {FH2_HUD_FEED_PLAIN, FH2_HUD_FEED_YELLOW, FH2_HUD_FEED_ORANGE, FH2_HUD_FEED_GREEN};
-    FH2HudFeedLine line;
-    int posted;
-
-    if (!g_lmh || g_lmh->version < 2 || !(g_lmh->hud_status(g_mod) & FH2_HUD_AVAILABLE)) {
-        return 0;
-    }
-    memset(&line, 0, sizeof line);
-    line.size = sizeof line;
-    line.name = t->sub[0] ? t->title : NULL;
-    line.text = t->sub[0] ? t->sub : t->title;
-    line.style = styles[t->kind & 3];
-    line.ms = t->kind == 0 ? 6000u : 9000u;
-    posted = g_lmh->post_hud_feed(g_mod, &line);
-    if (posted && t->kind != 0 && g_api->api_version >= 10 && g_api->play_ui_sound) {
-        g_api->play_ui_sound(g_mod, t->kind == 2 ? FH2_SOUND_ERROR : FH2_SOUND_NOTIFY);
-    }
-    return posted;
-}

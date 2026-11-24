@@ -27,6 +27,7 @@ static const row g_rows[] = {
     {24, 90024, 900, 0, 0},
     {31, 61031, 61, 1, 0}, {31, 61032, 61, 0, 0}, {31, 90031, 90, 0, 0},
     {34, 1005340, 1005, 1, 0}, {34, 2000340, 2000, 1, 0},
+    {36, 1005360, 1005, 1, 0}, {36, 1005361, 1005, 0, 0}, {36, 1005450, 1005, 0, 0}, {36, 2000360, 2000, 1, 0},
     /* rows Extra Options 0.6.0 adds at run time, under the player's own car / drivetrain (its SQL's numbering): the donor engine 900 for car 1005,
      * and gearbox source key 90*8+1 (drivetrain 90, level 1) for drivetrain 61 */
     {0, 1073741824u + 1005u * 32768u + 900u, 1005, 0, 900},

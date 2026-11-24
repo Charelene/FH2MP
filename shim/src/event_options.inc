@@ -366,17 +366,6 @@ static void lmp_show(const lmp_t *t)
     FH2Toast toast;
     int shown;
 
-    if (lmh_feed(t)) {                  /* the HUD layer's feed (lms_hud.inc) when there is one */
-        log_begin();
-        log_raw("eventopts: Last Man Standing pop-up #");
-        log_dec((unsigned long)t->id);
-        log_raw(" on the HUD feed: ");
-        log_raw(t->title);
-        log_raw(" / ");
-        log_raw(t->sub);
-        log_raw("\n");
-        return;
-    }
     if (!g_api || g_api->api_version < 10 || !g_api->show_toast) {
         return;
     }

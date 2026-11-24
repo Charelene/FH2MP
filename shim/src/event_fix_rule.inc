@@ -393,3 +393,18 @@ static int ef_select_open(unsigned long long now, unsigned long long armed, unsi
     if (listed && listed <= race_started) listed = 0;
     return (armed && now - armed <= window) || (listed && now - listed <= window);
 }
+
+/* PoliceLightbars' hood (FH2_Lightbars by suderek22), the one part that may stay in an online event: its rows are of the car's own body, the stock
+ * hood's id plus 1 or 2 (a few bodies) or plus 90 or 91 (the rest; native/internal/addons/lightbars.go has the list). The race is judged as if the
+ * hood were the stock one, so the add-on never moves a car out of its class, and the hood itself is kept. -> 1 and *stock, the stock hood's id. */
+#define EF_HOOD_SLOT 36
+static int ef_lightbar_hood(unsigned car, const unsigned parts[EF_SLOTS], const ef_ops *ops, unsigned *stock)
+{
+    unsigned want = 0, hood = parts[EF_HOOD_SLOT], d;
+
+    if (hood == EF_NONE || !ef_expected(car, EF_HOOD_SLOT, parts, ops, &want) || !ops->stock(ops->ctx, EF_HOOD_SLOT, want, stock) || hood <= *stock) {
+        return 0;
+    }
+    d = hood - *stock;
+    return d == 1 || d == 2 || d == 90 || d == 91;
+}

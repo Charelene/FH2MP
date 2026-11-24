@@ -5888,6 +5888,9 @@ static DWORD WINAPI late_init(LPVOID unused)
             if (GetEnvironmentVariableW(L"FH2MP_NO_EVENTOPTS", env, 8) == 0 && patch_event_options()) {
                 start_eventopts();   /* the row is only added while the server answers */
             }
+            if (GetEnvironmentVariableW(L"FH2MP_NO_LMSLAPS", env, 8) == 0) {
+                patch_lms_laps();
+            }
             if (GetEnvironmentVariableW(L"FH2MP_NO_TUNEGATE", env, 8) == 0) {
                 patch_tune_gate();
             }
