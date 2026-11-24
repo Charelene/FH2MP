@@ -308,7 +308,7 @@ func (w *World) lastManEliminate(q *Peer, now float64) {
 	w.Logf("last man standing: owner %d eliminated (laps %d, progress %.3f); %d racer(s) left", q.Owner, w.lmLaps(q), w.Event.Progress[q], left)
 	for _, p := range w.Event.People { // the game's own pop-up, to the others: the eliminated racer's own HUD says it
 		if p != q && p.Connected {
-			w.lmToast(p, lmKindOut, 0, "Eliminated", w.lmName(q))
+			w.lmToast(p, lmKindOut, 0, lmClip(w.lmName(q), 15)+" eliminated!", "")
 		}
 	}
 }
@@ -400,11 +400,6 @@ func (w *World) lastManTick(now float64) bool {
 				t := now
 				st.EndAt, st.Winner = &t, q
 				w.Logf("last man standing: owner %d completed the final lap and wins", q.Owner)
-				for _, p := range ev.People {
-					if p.Connected {
-						w.lmToast(p, lmKindWinner, 0, "Winner", w.lmName(q))
-					}
-				}
 				break
 			}
 		}
