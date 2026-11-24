@@ -1651,8 +1651,9 @@ func (w *World) CheckRaceEnd(now float64) {
 	}
 	w.StartResendTick(now)
 	if ev.LastMan != nil {
-		w.lastManTick(now) // the stock end rules (first finisher + 30 s) would end an Elimination race early
-		return
+		if !w.lastManTick(now) { // the stock end rules (first finisher + 30 s) would end an Elimination race early; they take over once the winner is known
+			return
+		}
 	}
 	if ev.Tag != nil {
 		var people []*Peer

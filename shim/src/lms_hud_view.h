@@ -11,7 +11,8 @@ typedef struct {
     char t0[24];                 /* the card's big line, in the lap counter's place */
     char t1[32];                 /* its small line */
     char chip[24];               /* the corner chip: position among the racers still in */
-    unsigned ring;               /* the ring's number, 0: no ring */
+    unsigned ring;               /* 1: the countdown in the middle is up (last place, the last seconds of the cycle) */
+    char big[8];                 /* its number, as the game's own countdowns write it: 9.1 */
 } lmh_view_t;
 
 static char *lmh_put(char *d, const char *s) { while (*s) *d++ = *s++; *d = 0; return d; }
@@ -32,7 +33,7 @@ static void lmh_view(const lms_state_t *s, unsigned age_ms, lmh_view_t *v)
     int out, last;
     char *d;
 
-    v->shown = 0; v->alert = 0; v->t0[0] = 0; v->t1[0] = 0; v->chip[0] = 0; v->ring = 0;
+    v->shown = 0; v->alert = 0; v->t0[0] = 0; v->t1[0] = 0; v->chip[0] = 0; v->ring = 0; v->big[0] = 0;
     if (!s || s->phase < 1 || s->phase > 4 || age_ms > LMH_SILENT_MS) return;
     v->shown = 1;
     out = (s->flags & 1) != 0;
@@ -52,7 +53,11 @@ static void lmh_view(const lms_state_t *s, unsigned age_ms, lmh_view_t *v)
         d = lmh_uint(v->t0, secs / 60);
         *d++ = ':'; *d++ = (char)('0' + (secs % 60) / 10); *d++ = (char)('0' + secs % 10); *d = 0;
         v->alert = last;
-        if (last && secs >= 1 && secs <= LMH_RING_SECONDS) v->ring = secs;
+        if (last && left_ms > 0 && left_ms <= LMH_RING_SECONDS * 1000u) {
+            d = lmh_uint(v->big, left_ms / 1000);
+            *d++ = '.'; *d++ = (char)('0' + (left_ms % 1000) / 100); *d = 0;
+            v->ring = 1;
+        }
         break;
     case 3:
         lmh_put(v->t0, "FINAL");

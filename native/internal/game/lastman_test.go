@@ -303,9 +303,42 @@ func TestLastManRace(t *testing.T) {
 	if ev.LastMan.Winner != b || ev.Over {
 		t.Fatalf("the winner is not b or the race ended at once: %v over %v", ev.LastMan.Winner == b, ev.Over)
 	}
-	w.CheckRaceEnd(t0 + 200 + lastManEndDelay + 0.1)
+	if w.lmFinalLaps != 2 {
+		t.Fatalf("the options carry %d laps for the final, want 2 (the most laps a racer still in had, plus one)", w.lmFinalLaps)
+	}
+	// the game finishes the racer itself: the stock end rules take over (the first finisher plus the time limit)
+	ev.Finished.Set(b, t0+201)
+	w.CheckRaceEnd(t0 + 201 + RaceLastFinisherSecs - 1)
+	if ev.Over {
+		t.Fatal("the race ended before the time limit after the first finisher")
+	}
+	w.CheckRaceEnd(t0 + 201 + RaceLastFinisherSecs + 1)
 	if !ev.Over {
-		t.Fatal("the race did not end after the winner's lap")
+		t.Fatal("the race did not end by the stock rule after the winner finished")
+	}
+}
+
+// When the game takes no lap count change and finishes nobody, the race is ended by the server after the wait.
+func TestLastManEndsWhenTheGameFinishesNobody(t *testing.T) {
+	r, w, ev := lmRace(t, 2)
+	a, b := r.peers[0], r.peers[1]
+	lmReport(ev, a, 1, 1.1)
+	lmReport(ev, b, 1, 1.0)
+	t0 := r.clk.t
+	w.CheckRaceEnd(t0 + 60) // two racers: the warmup lap ends
+	w.CheckRaceEnd(t0 + 61) // and the final begins
+	lmReport(ev, a, 2, 2.1)
+	w.CheckRaceEnd(t0 + 100)
+	if ev.LastMan.Winner != a {
+		t.Fatal("a did not win")
+	}
+	w.CheckRaceEnd(t0 + 100 + lastManFinishWait - 1)
+	if ev.Over {
+		t.Fatal("the race ended before the wait was over")
+	}
+	w.CheckRaceEnd(t0 + 100 + lastManFinishWait + 1)
+	if !ev.Over {
+		t.Fatal("the race never ended although the game finished nobody")
 	}
 }
 

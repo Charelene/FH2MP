@@ -506,7 +506,7 @@ int main(int argc, char **argv)
         lmh_view(&cycle, 1200, &v);                                            /* the countdown runs on from when the state came */
         CHECK(!strcmp(v.t0, "0:29"));
         lmh_view(&last, 0, &v);                                                /* last place, 8.5 s left: red, the ring is up */
-        CHECK(v.alert && !strcmp(v.t0, "0:09") && !v.t1[0] && v.ring == 9 && !strcmp(v.chip, "POS 5/5"));
+        CHECK(v.alert && !strcmp(v.t0, "0:09") && !v.t1[0] && v.ring && !strcmp(v.big, "8.5") && !strcmp(v.chip, "POS 5/5"));
         last.tenths = 20; lmh_view(&last, 2000, &v);                                /* nothing left: no ring at 0 */
         CHECK(v.alert && !strcmp(v.t0, "0:00") && !v.ring);
         last.tenths = 250;

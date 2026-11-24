@@ -23,8 +23,8 @@ const (
 	lastManCycleSeconds = 30.0
 	// lastManKeep is how many racers are left when the eliminations stop.
 	lastManKeep = 2
-	// lastManEndDelay is how long the race runs on after the winner completed its lap.
-	lastManEndDelay = 3.0
+	// lastManFinishWait is how long after the winner's lap the race waits for the game to finish a racer by itself before it ends the race here.
+	lastManFinishWait = 20.0
 	// lastManMaxSeconds ends a race that never ends by itself (a racer that stopped driving).
 	lastManMaxSeconds = 1800.0
 	// lastManLaps is the lap count the options carry (the game's maximum, gameopts.MaxLaps).
@@ -176,7 +176,7 @@ func (w *World) modeOptions(size int, payload bits.Int) (int, bits.Int, error) {
 		return 0, nil, err
 	}
 	if w.LastMan {
-		if w.lastManPrev == nil && !(hasLaps && laps == lastManLaps) {
+		if w.lastManPrev == nil && !(hasLaps && (laps == lastManLaps || (w.lmFinalLaps > 0 && laps == w.lmFinalLaps))) {
 			w.lastManPrev = &lmSavedOptions{Laps: laps, HasLaps: hasLaps, Teams: teams, HasTeams: hasTeams}
 		}
 		if et == nil || *et != 1 {
@@ -184,8 +184,12 @@ func (w *World) modeOptions(size int, payload bits.Int) (int, bits.Int, error) {
 				return 0, nil, err
 			}
 		}
-		if !hasLaps || laps != lastManLaps {
-			if size, payload, err = gameopts.SetVar(size, payload, gameopts.NumLapsID, lastManLaps); err != nil {
+		want := uint64(lastManLaps)
+		if w.lmFinalLaps > 0 {
+			want = w.lmFinalLaps
+		}
+		if !hasLaps || laps != want {
+			if size, payload, err = gameopts.SetVar(size, payload, gameopts.NumLapsID, want); err != nil {
 				return 0, nil, err
 			}
 		}
@@ -198,7 +202,7 @@ func (w *World) modeOptions(size int, payload bits.Int) (int, bits.Int, error) {
 	}
 	if p := w.lastManPrev; p != nil {
 		w.lastManPrev = nil
-		if hasLaps && laps == lastManLaps && p.HasLaps {
+		if hasLaps && (laps == lastManLaps || (w.lmFinalLaps > 0 && laps == w.lmFinalLaps)) && p.HasLaps {
 			if size, payload, err = gameopts.SetVar(size, payload, gameopts.NumLapsID, p.Laps); err != nil {
 				return 0, nil, err
 			}
@@ -214,6 +218,7 @@ func (w *World) modeOptions(size int, payload bits.Int) (int, bits.Int, error) {
 			}
 		}
 	}
+	w.lmFinalLaps = 0
 	return size, payload, nil
 }
 
@@ -311,6 +316,23 @@ func (w *World) lastManEliminate(q *Peer, now float64) {
 	}
 }
 
+// lastManSetLaps writes the lap count into the options and sends them to every client: the final lap is the game's own last lap, so the game finishes the
+// racers itself (its own finish, results and end counter) when they complete it. [guess: the game takes a changed lap count during a race; the log says
+// what the clients do, and lastManTick ends the race here when none finishes]
+func (w *World) lastManSetLaps(n int) {
+	if n > gameopts.MaxLaps {
+		n = gameopts.MaxLaps
+	}
+	w.lmFinalLaps = uint64(n)
+	w.applyMode()
+	for _, q := range w.Peers.Values() {
+		if q.Connected {
+			w.SendGameOptions(q, nil)
+		}
+	}
+	w.Logf("last man standing: the lap count is now %d, the final lap", n)
+}
+
 // lastManFinal starts the final: the next lap completed by a racer still in wins.
 func (w *World) lastManFinal(now float64) {
 	st := w.Event.LastMan
@@ -319,26 +341,36 @@ func (w *World) lastManFinal(now float64) {
 	for _, q := range w.lmAlive() {
 		st.FinalLaps[q] = w.lmLaps(q)
 	}
+	final := 1
+	for _, n := range st.FinalLaps {
+		if n+1 > final {
+			final = n + 1
+		}
+	}
+	w.lastManSetLaps(final)
 	w.Logf("last man standing: %d racer(s) left, the next lap completed wins", len(st.FinalLaps))
 }
 
 // lastManTick runs the race: the warmup lap, the 30 s cycles, the final, and the end.
-func (w *World) lastManTick(now float64) {
+func (w *World) lastManTick(now float64) bool {
 	ev := w.Event
 	st := ev.LastMan
 	alive := w.lmAlive()
 	switch {
 	case len(alive) == 0:
 		w.EndRace("last man standing: nobody left in the race")
-		return
+		return false
 	case ev.RacingSince != 0 && now-ev.RacingSince > lastManMaxSeconds:
 		w.EndRace("last man standing: time cap")
-		return
+		return false
 	case st.EndAt != nil:
-		if now >= *st.EndAt {
-			w.EndRace("last man standing: the final lap was completed")
+		// the winner is known and the game finishes the race itself (its lap count is the final lap): the stock end rules take over, first finisher plus the
+		// time limit, everybody finished. When no racer finishes, the game did not take the lap count and the race is ended here.
+		if ev.Finished.Len() == 0 && now >= *st.EndAt+lastManFinishWait {
+			w.EndRace("last man standing: the game did not finish the race after the final lap")
+			return false
 		}
-		return
+		return true
 	}
 	if !st.Started {
 		st.Started = true
@@ -355,7 +387,7 @@ func (w *World) lastManTick(now float64) {
 	case lmCycle:
 		if len(alive) <= lastManKeep {
 			w.lastManFinal(now)
-			return
+			return false
 		}
 		last := w.lmLast(alive)
 		if now >= st.CycleAt {
@@ -368,7 +400,7 @@ func (w *World) lastManTick(now float64) {
 	case lmFinal:
 		for _, q := range alive {
 			if w.lmLaps(q) > st.FinalLaps[q] {
-				t := now + lastManEndDelay
+				t := now
 				st.EndAt, st.Winner = &t, q
 				w.Logf("last man standing: owner %d completed the final lap and wins", q.Owner)
 				for _, p := range ev.People {
@@ -380,4 +412,5 @@ func (w *World) lastManTick(now float64) {
 			}
 		}
 	}
+	return false
 }

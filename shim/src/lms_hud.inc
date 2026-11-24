@@ -12,7 +12,7 @@
  * Without the interface (a platform older than 2.9.1) the pop-ups go back to the platform's toast (event_options.inc lmp_show) and nothing else shows. */
 #include "fh2mod_hud.h"
 
-#define LMH_PARTS (FH2_HUD_PART_CANVAS | FH2_HUD_PART_CHIPS | FH2_HUD_PART_FEED | FH2_HUD_PART_COUNTDOWN)
+#define LMH_PARTS (FH2_HUD_PART_CANVAS | FH2_HUD_PART_CHIPS | FH2_HUD_PART_FEED)
 #define LMH_LEASE_MS 2500u
 #define LMH_RING_LABEL "ABOUT TO BE ELIMINATED, FLOOR IT!"
 
@@ -26,7 +26,16 @@
     "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"{Binding T1}\" Color=\"" colour "\" " \
     "HorizontalAlignment=\"Left\" VerticalAlignment=\"Top\" Margin=\"0,58,0,0\" />" \
     "</Grid>"
-static const char g_lmh_xaml[] = LMH_CARD("B0", "#FFFFFFFF") LMH_CARD("B1", "#FFFF3B3B");
+/* the countdown of the racer in last place, where the game puts its own (a big number, its label under it), B2 */
+#define LMH_COUNTDOWN \
+    "<Grid HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,250,0,0\" Width=\"700\" Height=\"150\" " \
+    "Visibility=\"{Binding B2, Converter={StaticResource A_FZBooleanToVisibilityConverter}}\">" \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudLarge}\" Text=\"{Binding T2}\" " \
+    "HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,0,0,0\" />" \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"{Binding T3}\" " \
+    "HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,80,0,0\" />" \
+    "</Grid>"
+static const char g_lmh_xaml[] = LMH_CARD("B0", "#FFFFFFFF") LMH_CARD("B1", "#FFFF3B3B") LMH_COUNTDOWN;
 
 static const FH2HudInterface *g_lmh;                 /* NULL: no layer (older platform, or it was refused) */
 static int g_lmh_canvas;
@@ -70,8 +79,8 @@ static void lmh_init(void)
     memset(&canvas, 0, sizeof canvas);
     canvas.size = sizeof canvas;
     canvas.xaml = g_lmh_xaml;
-    canvas.texts = 2;
-    canvas.switches = 2;
+    canvas.texts = 4;
+    canvas.switches = 3;
     g_lmh_canvas = h->add_hud_canvas(g_mod, &canvas);
     g_lmh = h;
     lmh_log(g_lmh_canvas ? "layer added: card, corner chip, ring and feed" : "layer added, but the canvas was refused: no card (the platform's log says why)");
@@ -79,7 +88,7 @@ static void lmh_init(void)
 
 static int lmh_same(const lmh_view_t *a, const lmh_view_t *b)
 {
-    return a->shown == b->shown && a->alert == b->alert && a->ring == b->ring && !lstrcmpA(a->t0, b->t0) && !lstrcmpA(a->t1, b->t1) &&
+    return a->shown == b->shown && a->alert == b->alert && a->ring == b->ring && !lstrcmpA(a->big, b->big) && !lstrcmpA(a->t0, b->t0) && !lstrcmpA(a->t1, b->t1) &&
            !lstrcmpA(a->chip, b->chip);
 }
 
@@ -121,7 +130,7 @@ static void lmh_tick(ULONGLONG now)
         g_lmh_mask = 0;                                         /* the platform hid it (lease, another mod's layer): show it again */
         memset(&g_lmh_view, 0, sizeof g_lmh_view);
     }
-    mask = FH2_HUD_PART_CHIPS | FH2_HUD_PART_FEED | (g_lmh_canvas ? FH2_HUD_PART_CANVAS : 0) | (v.ring ? FH2_HUD_PART_COUNTDOWN : 0);
+    mask = FH2_HUD_PART_CHIPS | FH2_HUD_PART_FEED | (g_lmh_canvas ? FH2_HUD_PART_CANVAS : 0) | 0;
     if (lmh_same(&v, &g_lmh_view) && mask == g_lmh_mask) {
         return;
     }
@@ -130,13 +139,13 @@ static void lmh_tick(ULONGLONG now)
         if (g_lmh_canvas) {
             g_lmh->set_hud_canvas_text(g_mod, 0, v.t0);
             g_lmh->set_hud_canvas_text(g_mod, 1, v.t1);
-            g_lmh->set_hud_canvas_switches(g_mod, v.alert ? 2u : 1u);
+            g_lmh->set_hud_canvas_text(g_mod, 2, v.big);
+            g_lmh->set_hud_canvas_text(g_mod, 3, v.ring ? LMH_RING_LABEL : "");
+            g_lmh->set_hud_canvas_switches(g_mod, (v.alert ? 2u : 1u) | (v.ring ? 4u : 0u));
         }
         memset(&st, 0, sizeof st);
         st.size = sizeof st;
         st.corner.text = v.chip[0] ? v.chip : NULL;
-        st.countdown = v.ring;
-        st.countdown_label = v.ring ? LMH_RING_LABEL : NULL;
         if (mask & ~g_lmh_mask) {                               /* parts coming in: the state first, then show (fh2mod_hud.h) */
             g_lmh->set_hud_state(g_mod, &st);
             g_lmh->show_hud_layer(g_mod, mask);
