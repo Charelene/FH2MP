@@ -192,3 +192,32 @@ static int patch_lms_countdown(void)
     log_raw("hook: lms-laps: the game's \"race ends in\" countdown reads 0 while Last Man Standing runs (game+0x774670)\n");
     return 1;
 }
+
+/* The lap counter's own update: HUDRaceProgressComponent::Update (game+0x783900) asks the end condition for its two texts every frame and puts them in the
+ * counter [C: decompile]. Blanking the texts (above) left "/00:00.000 LAPS": the component formats its own time where a text is empty. So while the server
+ * runs Last Man Standing the update does not run at all, and the counter keeps nothing to show. */
+#define LML_PROGRESS_UPDATE_RVA 0x783900u
+typedef void (*lml_progress_update_fn)(void *component);
+static lml_progress_update_fn g_lml_progress_update_orig;
+
+static void lml_progress_update(void *component)
+{
+    if (g_lml_active) {
+        return;
+    }
+    g_lml_progress_update_orig(component);
+}
+
+static int patch_lms_progress(void)
+{
+    static const unsigned char prologue[16] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x50, 0x48, 0xc7, 0x44, 0x24, 0x30, 0xfe, 0xff, 0xff, 0xff, 0x48};
+    unsigned char *img = find_fh2_image();
+
+    if (!img || !code_is("lms-laps", "HUDRaceProgressComponent update", img, LML_PROGRESS_UPDATE_RVA, prologue, sizeof prologue) ||
+        !plat_hook("lms-laps: lap counter update", img + LML_PROGRESS_UPDATE_RVA, (void *)lml_progress_update, (void **)&g_lml_progress_update_orig)) {
+        return 0;
+    }
+    log_begin();
+    log_raw("hook: lms-laps: the game's lap counter is not updated while Last Man Standing runs (game+0x783900)\n");
+    return 1;
+}

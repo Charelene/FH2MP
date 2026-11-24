@@ -38,10 +38,10 @@
 /* the elimination message in the look of the game's "RACE TO THE DESTINATION" banner: big white capitals in the upper middle of the screen, the racer's name in
  * the game's yellow, B3 */
 #define LMH_POPUP \
-    "<Grid HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,170,0,0\" " \
+    "<Grid HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,270,0,0\" " \
     "Visibility=\"{Binding B3, Converter={StaticResource A_FZBooleanToVisibilityConverter}}\">" \
     "<StackPanel Orientation=\"Horizontal\">" \
-    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudLarge}\" Text=\"{Binding T4}\" Color=\"#FFFFD200\" />" \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudLarge}\" Text=\"{Binding T4}\" Color=\"#FFF5F63D\" />" \
     "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudLarge}\" Text=\"ELIMINATED\" Color=\"#FFFFFFFF\" Margin=\"18,0,0,0\" />" \
     "</StackPanel></Grid>"
 static const char g_lmh_xaml[] = LMH_CARD("B0", "#FFFFFFFF") LMH_CARD("B1", "#FFFF3B3B") LMH_COUNTDOWN LMH_POPUP;

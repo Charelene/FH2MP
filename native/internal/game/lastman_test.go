@@ -292,30 +292,28 @@ func TestLastManRace(t *testing.T) {
 	lmReport(ev, d, 0, 0.6) // an eliminated racer driving on does not come back
 	lmReport(ev, c, 0, 0.3)
 	w.CheckRaceEnd(t0 + 110 + 2*lastManCycleSeconds)
-	if !ev.LastMan.Out[c] || ev.LastMan.Phase != lmFinal {
-		t.Fatalf("the second racer is not out or the final did not begin: out %v, phase %d", ev.LastMan.Out[c], ev.LastMan.Phase)
-	}
-	if ev.Over {
-		t.Fatal("the race ended before the final lap")
+	if !ev.LastMan.Out[c] || ev.LastMan.Phase != lmCycle {
+		t.Fatalf("the second racer is not out or the cycles stopped with two left: out %v, phase %d", ev.LastMan.Out[c], ev.LastMan.Phase)
 	}
 	ev.Finished.Set(d, t0+120) // an eliminated racer was finished by its game long ago: that must not end the race
-	lmReport(ev, b, 2, 2.1)    // b completes the next lap
-	w.CheckRaceEnd(t0 + 200)
-	if ev.LastMan.Winner != b || ev.Over {
-		t.Fatalf("the winner is not b or the race ended at once: %v over %v", ev.LastMan.Winner == b, ev.Over)
+	lmReport(ev, a, 2, 2.2)
+	lmReport(ev, b, 1, 1.5)
+	w.CheckRaceEnd(t0 + 110 + 3*lastManCycleSeconds - 1)
+	if ev.LastMan.Winner != nil {
+		t.Fatal("a winner before the last cycle ended")
+	}
+	w.CheckRaceEnd(t0 + 110 + 3*lastManCycleSeconds) // two left run a cycle too: the one in last place goes out and the other wins
+	if !ev.LastMan.Out[b] || ev.LastMan.Winner != a || ev.Over {
+		t.Fatalf("b is not out, a is not the winner or the race ended at once: out %v winner a %v over %v", ev.LastMan.Out[b], ev.LastMan.Winner == a, ev.Over)
 	}
 	if w.lmFinalLaps != 2 {
-		t.Fatalf("the options carry %d laps for the final, want 2 (the most laps a racer still in had, plus one)", w.lmFinalLaps)
+		t.Fatalf("the options carry %d laps for the winner, want its 2 completed laps", w.lmFinalLaps)
 	}
-	// the game finishes the racer itself: the stock end rules take over (the first finisher plus the time limit)
-	ev.Finished.Set(b, t0+201)
-	w.CheckRaceEnd(t0 + 201 + RaceLastFinisherSecs - 1)
-	if ev.Over {
-		t.Fatal("the race ended before the time limit after the first finisher")
-	}
-	w.CheckRaceEnd(t0 + 201 + RaceLastFinisherSecs + 1)
+	// the game finishes the winner itself: the race is over when every racer still in finished
+	ev.Finished.Set(a, t0+200)
+	w.CheckRaceEnd(t0 + 201)
 	if !ev.Over {
-		t.Fatal("the race did not end by the stock rule after the winner finished")
+		t.Fatal("the race did not end after the last racer in finished")
 	}
 }
 
@@ -478,10 +476,10 @@ func TestLastManState(t *testing.T) {
 		t.Fatalf("the leader has flags %d", flags)
 	}
 	w.CheckRaceEnd(t0 + 50 + lastManCycleSeconds)
-	if _, _, _, _, tenths := w.lmState(b, t0+81); tenths != 2 {
-		t.Fatalf("the final lap count in the state: %d, want 2 (the laps of the racers still in, plus one)", tenths)
+	if phase, _, _, _, tenths := w.lmState(b, t0+81); phase != 2 || tenths != 290 {
+		t.Fatalf("the next cycle after the elimination: phase %d, %d tenths", phase, tenths)
 	}
-	if phase, flags, place, in, _ := w.lmState(c, t0+81); phase != 3 || flags != lmFlagOut || place != 0 || in != 2 {
+	if phase, flags, place, in, _ := w.lmState(c, t0+81); phase != 2 || flags != lmFlagOut || place != 0 || in != 2 {
 		t.Fatalf("after the elimination: phase %d flags %d place %d of %d", phase, flags, place, in)
 	}
 	pkt := eventoptsStatePacket(make([]byte, 52), 2, 1, 3, 5, 123)

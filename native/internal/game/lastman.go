@@ -23,7 +23,7 @@ const (
 	// lastManCycleSeconds is one elimination cycle.
 	lastManCycleSeconds = 30.0
 	// lastManKeep is how many racers are left when the eliminations stop.
-	lastManKeep = 2
+	lastManKeep = 1
 	// lastManEndCounter is the game's own "race ends in" count after the first racer finished the final lap, in seconds.
 	lastManEndCounter = 5.0
 	// lastManFinishWait is how long after the winner's lap the race waits for the game to finish a racer by itself before it ends the race here.
@@ -44,19 +44,18 @@ const (
 const (
 	lmWarmup = iota // the first lap
 	lmCycle         // 30 s cycles
-	lmFinal         // two left: the next lap completed wins
+	lmFinal         // one left: it won
 )
 
 // LastManState is the running Last Man Standing event.
 type LastManState struct {
-	Phase     int
-	CycleAt   float64 // when the running cycle ends (mono)
-	Started   bool    // the warmup lap pop-up was sent
-	Out       map[*Peer]bool
-	OutOrder  []*Peer       // eliminated, first out first
-	FinalLaps map[*Peer]int // laps each racer had when the final began
-	EndAt     *float64      // the winner is known: the race ends then
-	Winner    *Peer
+	Phase    int
+	CycleAt  float64 // when the running cycle ends (mono)
+	Started  bool    // the warmup lap pop-up was sent
+	Out      map[*Peer]bool
+	OutOrder []*Peer  // eliminated, first out first
+	EndAt    *float64 // the winner is known: the race ends then
+	Winner   *Peer
 }
 
 // lmSavedOptions is what the leader's options said before Last Man Standing wrote its own (restored when the event is over).
@@ -338,22 +337,19 @@ func (w *World) lastManSetLaps(n int) {
 	w.Logf("last man standing: the lap count is now %d, the final lap", n)
 }
 
-// lastManFinal starts the final: the next lap completed by a racer still in wins.
-func (w *World) lastManFinal(now float64) {
+// lastManWin: one racer is left. Its game finishes it at once: the game's lap count becomes the laps it has completed, so the laps end condition finishes it
+// (the first finisher, the winner), and the game's own count ends the race for the racers that were eliminated.
+func (w *World) lastManWin(now float64, q *Peer) {
 	st := w.Event.LastMan
 	st.Phase = lmFinal
-	st.FinalLaps = map[*Peer]int{}
-	for _, q := range w.lmAlive() {
-		st.FinalLaps[q] = w.lmLaps(q)
+	t := now
+	st.EndAt, st.Winner = &t, q
+	laps := w.lmLaps(q)
+	if laps < 1 {
+		laps = 1
 	}
-	final := 1
-	for _, n := range st.FinalLaps {
-		if n+1 > final {
-			final = n + 1
-		}
-	}
-	w.lastManSetLaps(final)
-	w.Logf("last man standing: %d racer(s) left, the next lap completed wins", len(st.FinalLaps))
+	w.lastManSetLaps(laps)
+	w.Logf("last man standing: owner %d is the last racer in and wins", q.Owner)
 }
 
 // lastManTick runs the race: the warmup lap, the 30 s cycles, the final, and the end.
@@ -403,24 +399,15 @@ func (w *World) lastManTick(now float64) bool {
 		}
 	case lmCycle:
 		if len(alive) <= lastManKeep {
-			w.lastManFinal(now)
+			w.lastManWin(now, alive[0])
 			return false
 		}
 		last := w.lmLast(alive)
 		if now >= st.CycleAt {
 			w.lastManEliminate(last, now)
 			st.CycleAt = now + lastManCycleSeconds
-			if len(w.lmAlive()) <= lastManKeep {
-				w.lastManFinal(now)
-			}
-		}
-	case lmFinal:
-		for _, q := range alive {
-			if w.lmLaps(q) > st.FinalLaps[q] {
-				t := now
-				st.EndAt, st.Winner = &t, q
-				w.Logf("last man standing: owner %d completed the final lap and wins", q.Owner)
-				break
+			if left := w.lmAlive(); len(left) <= lastManKeep {
+				w.lastManWin(now, left[0])
 			}
 		}
 	}

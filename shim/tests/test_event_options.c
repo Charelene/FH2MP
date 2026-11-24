@@ -153,6 +153,12 @@ static void fake_insert_row(void *collection, int index, void *row)
     g_row_count++;
 }
 
+static void *fake_row_at(void *collection, int index)
+{
+    CHECK(collection == (void *)g_rows && index >= 0 && index < g_row_count);
+    return g_rows[index];
+}
+
 static int fake_row_count(void *collection)
 {
     CHECK(collection == (void *)g_rows);
@@ -280,6 +286,7 @@ int main(int argc, char **argv)
     g_evo.insert_row = fake_insert_row;
     g_evo.row_count = fake_row_count;
     g_evo.remove_row = fake_remove_row;
+    g_evo.row_at = fake_row_at;
     for (i = 0; i < 5; i++) g_evo.list_vtable[i] = &g_list_vt[i];
     g_evo.fn_vtable = &g_fn_vt;
     g_evo.notify = fake_notify;
@@ -573,6 +580,9 @@ int main(int argc, char **argv)
         InterlockedExchange(&g_evo_hidden, 0);
         evo_hide_rows();                        /* 6 rows are not the 8 expected: left alone */
         CHECK(g_row_count == 6 && strstr(g_log, "has 6 rows, not the 8") != NULL);
+        InterlockedExchange(&g_evo_hidden, 1);               /* Normal Race again: the two rows come back where they were */
+        evo_show_rows();
+        CHECK(g_row_count == 8 && !strcmp(g_rows[2]->text, "Teams") && !strcmp(g_rows[6]->text, "Laps") && !strcmp(g_rows[7]->text, "Modded cars") && !strcmp(g_rows[1]->text, "Car Class"));
     }
 
     printf(failed ? "event options: %d check(s) FAILED\n" : "event options: all checks passed\n", failed);

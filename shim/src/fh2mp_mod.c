@@ -5892,6 +5892,7 @@ static DWORD WINAPI late_init(LPVOID unused)
                 patch_lms_laps();
                 patch_lms_counter();
                 patch_lms_countdown();
+                patch_lms_progress();
             }
             if (GetEnvironmentVariableW(L"FH2MP_NO_TUNEGATE", env, 8) == 0) {
                 patch_tune_gate();

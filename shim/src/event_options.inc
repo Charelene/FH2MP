@@ -104,6 +104,7 @@ struct evo_game {
     void (*insert_row)(void *collection, int index, void *row);
     int (*row_count)(void *collection);
     void (*remove_row)(void *collection, int index);
+    void *(*row_at)(void *collection, int index);
     void (*notify)(void *object, void *property);
     void *(*text_property)(void);
     void *list_vtable[5];
@@ -128,6 +129,7 @@ static void *volatile g_evo_row;   /* our row on the Event Options that is open 
 static void *volatile g_evo_mode_row;   /* our Game Type row on it, NULL: none */
 static void *volatile g_evo_collection;   /* the row collection of the open screen */
 static volatile LONG g_evo_hidden;       /* Teams and Laps were taken off the open screen */
+static void *g_evo_saved[2];            /* the Teams and Laps rows taken off the screen, to put back */
 static volatile LONG g_evo_mode_rows, g_evo_mode_started, g_evo_kinds_told;
 
 /* The page's row collection's own insert (vtable +0x40), what the game's add_row calls with the count as the index. */
@@ -148,6 +150,18 @@ static int evo_game_row_count(void *collection)
 }
 
 /* ObservableCollection<OnlineEventOptionsItem>::RemoveItemAt, vtable slot 12 (game+0xd90420) */
+/* The item at index: the collection's list (+0x50), its array object (+0x28), its items (+0x28) [C: RemoveItemAt] */
+static void *evo_game_row_at(void *collection, int index)
+{
+    void *list = NULL, *array = NULL, *items = NULL, *row = NULL;
+    if (!read_game_memory((const unsigned char *)collection + 80, &list, sizeof list) || !list || !read_game_memory((const unsigned char *)list + 0x28, &array, sizeof array) ||
+        !array || !read_game_memory((const unsigned char *)array + 0x28, &items, sizeof items) || !items ||
+        !read_game_memory((const unsigned char *)items + 8 * (unsigned)index, &row, sizeof row)) {
+        return NULL;
+    }
+    return row;
+}
+
 static void evo_game_remove_row(void *collection, int index)
 {
     void **vtable = *(void ***)collection;
@@ -295,6 +309,9 @@ static int evo_add_row(void *page)
         }
         return 0;
     }
+    evo_release(g_evo_saved[0]);       /* rows kept from a screen that was closed while they were off */
+    evo_release(g_evo_saved[1]);
+    g_evo_saved[0] = g_evo_saved[1] = NULL;
     g_evo_collection = collection;
     InterlockedExchange(&g_evo_hidden, 0);
     g_evo_mode_row = NULL;
@@ -361,9 +378,32 @@ static void evo_hide_rows(void)
         log_raw(" rows, not the 8 it is expected to have: Teams and Laps stay\n");
         return;
     }
+    /* the two rows are kept (one more count each) so that Normal Race can put them back */
+    g_evo_saved[1] = g_evo.row_at(collection, 6);
+    g_evo_saved[0] = g_evo.row_at(collection, 2);
+    if (g_evo_saved[1]) InterlockedIncrement((volatile LONG *)((unsigned char *)g_evo_saved[1] + EVO_COUNT));
+    if (g_evo_saved[0]) InterlockedIncrement((volatile LONG *)((unsigned char *)g_evo_saved[0] + EVO_COUNT));
     g_evo.remove_row(collection, 6);
     g_evo.remove_row(collection, 2);
     log_raw("eventopts: Last Man Standing picked: the Laps and Teams rows are off the screen\n");
+}
+
+/* Normal Race picked again: Teams goes back to index 2 and Laps to index 6, where they were, and the extra counts are given back. */
+static void evo_show_rows(void)
+{
+    void *collection = g_evo_collection;
+    if (!collection || !InterlockedCompareExchange(&g_evo_hidden, 0, 1)) {
+        return;
+    }
+    if (g_evo_saved[0] && g_evo_saved[1] && g_evo.row_count(collection) == 6) {
+        g_evo.insert_row(collection, 2, g_evo_saved[0]);
+        g_evo.insert_row(collection, 6, g_evo_saved[1]);
+        log_begin();
+        log_raw("eventopts: Normal Race picked: the Teams and Laps rows are back on the screen\n");
+    }
+    evo_release(g_evo_saved[0]);
+    evo_release(g_evo_saved[1]);
+    g_evo_saved[0] = g_evo_saved[1] = NULL;
 }
 
 static void *evo_selected_hook(void *property, void *row, void *value)
@@ -378,6 +418,8 @@ static void *evo_selected_hook(void *property, void *row, void *value)
             evo_mode_set(index);
             if (index == 1) {
                 evo_hide_rows();
+            } else if (index == 0) {
+                evo_show_rows();
             }
         }
     }
@@ -542,6 +584,7 @@ static int patch_event_options(void)
     g_evo.insert_row = evo_game_insert_row;
     g_evo.row_count = evo_game_row_count;
     g_evo.remove_row = evo_game_remove_row;
+    g_evo.row_at = evo_game_row_at;
     for (i = 0; i < 5; i++) {
         g_evo.list_vtable[i] = img + g_evo_list_vtable_rva[i];
     }
