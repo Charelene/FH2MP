@@ -73,6 +73,9 @@ func TestLastManWritesEndConditionAndTakesItBack(t *testing.T) {
 	if _, lapAfter, _ := gameopts.LapField(w.GameOptions.Size, w.GameOptions.Payload); lapBefore == nil || lapAfter == nil || *lapBefore != *lapAfter {
 		t.Fatal("the lap count changed with the game type")
 	}
+	if p, ok, err := gameopts.GameTypePreset(w.GameOptions.Size, w.GameOptions.Payload); err != nil || !ok || p != gameopts.GameTypePresetElimination {
+		t.Fatalf("Last Man Standing did not write the Elimination preset: %d %v %v", p, ok, err)
+	}
 	if !strings.Contains(strings.Join(r.log, "\n"), "event options: the event of leader owner 1 is Last Man Standing (test)") {
 		t.Fatalf("no line for the pick: %q", r.log)
 	}
@@ -92,6 +95,9 @@ func TestLastManWritesEndConditionAndTakesItBack(t *testing.T) {
 		t.Fatal("a later write of the leader's laps end condition undid the game type")
 	}
 	w.EndEvent("test", false)
+	if p, _, _ := gameopts.GameTypePreset(w.GameOptions.Size, w.GameOptions.Payload); p == gameopts.GameTypePresetElimination {
+		t.Fatal("the Elimination preset outlived its event")
+	}
 	if w.LastMan || endType(t, w.GameOptions) != 1 || w.FreeRoamEndCondition != 1 {
 		t.Fatalf("the event's game type outlived it: LastMan %v, type %d, stored %d", w.LastMan, endType(t, w.GameOptions), w.FreeRoamEndCondition)
 	}

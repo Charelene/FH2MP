@@ -89,11 +89,29 @@ func (w *World) modeOptions(size int, payload bits.Int) (int, bits.Int, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	switch {
-	case w.LastMan && (et == nil || *et != gameopts.EndConditionElimination):
-		return gameopts.ForceEndCondition(size, payload, gameopts.EndConditionElimination)
-	case !w.LastMan && et != nil && *et == gameopts.EndConditionElimination:
-		return gameopts.ForceEndCondition(size, payload, 1)
+	preset, hasPreset, err := gameopts.GameTypePreset(size, payload)
+	if err != nil {
+		return 0, nil, err
+	}
+	if w.LastMan {
+		if et == nil || *et != gameopts.EndConditionElimination {
+			if size, payload, err = gameopts.ForceEndCondition(size, payload, gameopts.EndConditionElimination); err != nil {
+				return 0, nil, err
+			}
+		}
+		// the game's own Elimination preset (GameTypePreset 9) goes with it, which is what the HUD's Elimination banners may key on [G]
+		if lastManPreset && (!hasPreset || preset != gameopts.GameTypePresetElimination) {
+			return gameopts.ForceGameTypePreset(size, payload, gameopts.GameTypePresetElimination)
+		}
+		return size, payload, nil
+	}
+	if et != nil && *et == gameopts.EndConditionElimination {
+		if size, payload, err = gameopts.ForceEndCondition(size, payload, 1); err != nil {
+			return 0, nil, err
+		}
+	}
+	if hasPreset && preset == gameopts.GameTypePresetElimination {
+		return gameopts.ForceGameTypePreset(size, payload, 0)
 	}
 	return size, payload, nil
 }
@@ -202,3 +220,6 @@ func (w *World) lastManTick(now float64) {
 		w.EndRace("last man standing: time cap")
 	}
 }
+
+// lastManPreset writes GameTypePreset 9 (the game's Elimination preset) beside end condition 3; FH2MP_LMS_PRESET=0 leaves it out.
+var lastManPreset = envStr("FH2MP_LMS_PRESET", "1") != "0"

@@ -493,3 +493,32 @@ func TeamsOn(o *Options) bool {
 }
 
 var _ = errors.New
+
+// GameTypePresetID is the first variable of GameOptions (u8): EGameTypePreset (enum registration game+0x111f30): 0 Custom, 1 CircuitRace, 2 TimedRace,
+// 4 Drift, 5 MultiClass, 6-8 the tag games, 9 Elimination. The game's own Elimination preset (GameOptionPresets.xml) carries 9 with end condition 3.
+const (
+	GameTypePresetID          = 0
+	GameTypePresetElimination = 9
+)
+
+// GameTypePreset is the options' preset; ok=false when they do not carry one.
+func GameTypePreset(size int, payload bits.Int) (uint64, bool, error) {
+	f, err := Fields(size, payload)
+	if err != nil {
+		return 0, false, err
+	}
+	v, ok := f[GameTypePresetID]
+	if !ok {
+		return 0, false, nil
+	}
+	return v.Value.Uint64(), true, nil
+}
+
+// ForceGameTypePreset writes the preset (variable 0, so it goes first) and leaves every other variable as it is.
+func ForceGameTypePreset(size int, payload bits.Int, preset uint64) (int, bits.Int, error) {
+	_, present, err := GameTypePreset(size, payload)
+	if err != nil {
+		return 0, nil, err
+	}
+	return writeField(size, payload, 0, GameTypePresetID, 8, preset, present)
+}
