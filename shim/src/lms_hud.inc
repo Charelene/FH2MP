@@ -35,16 +35,14 @@
     "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"{Binding T3}\" " \
     "HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,80,0,0\" />" \
     "</Grid>"
-/* the elimination pop-up in the look of the game's "Race to the Destination!" line: a yellow info dot at the top left, the racer's name in the game's yellow, B3 */
+/* the elimination message in the look of the game's "RACE TO THE DESTINATION" banner: big white capitals in the upper middle of the screen, the racer's name in
+ * the game's yellow, B3 */
 #define LMH_POPUP \
-    "<Grid HorizontalAlignment=\"Left\" VerticalAlignment=\"Top\" Margin=\"96,52,0,0\" " \
+    "<Grid HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,170,0,0\" " \
     "Visibility=\"{Binding B3, Converter={StaticResource A_FZBooleanToVisibilityConverter}}\">" \
     "<StackPanel Orientation=\"Horizontal\">" \
-    "<Grid Width=\"26\" Height=\"26\"><Ellipse Fill=\"#FFFFD200\" />" \
-    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"i\" Color=\"#FF202020\" " \
-    "HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\" /></Grid>" \
-    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"{Binding T4}\" Color=\"#FFFFD200\" Margin=\"14,0,0,0\" />" \
-    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"eliminated!\" Color=\"#FFFFFFFF\" Margin=\"8,0,0,0\" />" \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudLarge}\" Text=\"{Binding T4}\" Color=\"#FFFFD200\" />" \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudLarge}\" Text=\"ELIMINATED\" Color=\"#FFFFFFFF\" Margin=\"18,0,0,0\" />" \
     "</StackPanel></Grid>"
 static const char g_lmh_xaml[] = LMH_CARD("B0", "#FFFFFFFF") LMH_CARD("B1", "#FFFF3B3B") LMH_COUNTDOWN LMH_POPUP;
 
@@ -202,6 +200,6 @@ static int lmh_popup(const char *name, ULONGLONG now)
         return 0;
     }
     lstrcpynA(g_lmh_pop, name, sizeof g_lmh_pop);
-    g_lmh_pop_until = now + 5000;
+    g_lmh_pop_until = now + 3500;
     return 1;
 }

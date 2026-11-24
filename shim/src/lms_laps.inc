@@ -109,13 +109,20 @@ typedef void **(*lml_text_fn)(void *self, void **out, void *a3, void *a4);
 static lml_text_fn g_lml_progress_orig, g_lml_total_orig;
 static volatile LONG g_lml_active;        /* the server runs Last Man Standing for this game */
 static void **(*g_lml_make_string)(void **out, const char *text, int length);   /* MakeDisplayString (game+0x323310), as event_options.inc uses it */
+static void **(*g_lml_text_from)(void **out, void **display);                  /* the String a text control shows, made from a display string (game+0x140af10) */
 
-/* a one-space display string: nothing to see, and not the empty (null) string, with which the control showed a time of 700:00.000 in its place */
+/* a one-space String: nothing to see. The two texts of the lap counter are Strings the way event_options.inc's row titles are (a display string through
+ * text_from): a bare display string or null made the control show a time (/00:00.000 LAPS) in its place. */
 static void **lml_blank(void **out)
 {
+    void *display = NULL;
     *out = NULL;
-    if (g_lml_make_string) {
-        g_lml_make_string(out, " ", 1);
+    if (g_lml_make_string && g_lml_text_from) {
+        g_lml_make_string(&display, " ", 1);
+        g_lml_text_from(out, &display);
+        if (display) {
+            (*(void (***)(void *))display)[3](display);
+        }
     }
     return out;
 }
@@ -147,11 +154,41 @@ static int patch_lms_counter(void)
         return 0;
     }
     g_lml_make_string = (void **(*)(void **, const char *, int))(void *)(img + 0x323310u);
+    g_lml_text_from = (void **(*)(void **, void **))(void *)(img + 0x140af10u);
     if (!plat_hook("lms-laps: lap counter text", img + LML_PROGRESS_RVA, (void *)lml_progress, (void **)&g_lml_progress_orig) ||
         !plat_hook("lms-laps: lap total text", img + LML_TOTAL_RVA, (void *)lml_total, (void **)&g_lml_total_orig)) {
         return 0;
     }
     log_begin();
     log_raw("hook: lms-laps: the game's lap counter text is empty while Last Man Standing runs (game+0x99d780, +0x99d960)\n");
+    return 1;
+}
+
+/* The game's "RACE ENDS IN" at the bottom of the screen: the HUD control shows EndOfRaceCountdown, the getter at game+0x774670 (a reflection lambda that
+ * returns the application's end-of-race countdown float, Shared::GetField_0x50 [C: decompile]). While Last Man Standing runs the getter says 0 [guess: a 0
+ * hides the control; the screen after a run shows]. The race still ends by the game's own count, which is the component's own field, not this getter. */
+#define LML_COUNTDOWN_RVA 0x774670u
+typedef float (*lml_countdown_fn)(void *component);
+static lml_countdown_fn g_lml_countdown_orig;
+
+static float lml_countdown(void *component)
+{
+    if (g_lml_active) {
+        return 0.0f;
+    }
+    return g_lml_countdown_orig(component);
+}
+
+static int patch_lms_countdown(void)
+{
+    static const unsigned char prologue[16] = {0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x0d, 0xe5, 0x73, 0xd3, 0x02, 0xe8, 0x40, 0x99, 0xaa, 0xff};
+    unsigned char *img = find_fh2_image();
+
+    if (!img || !code_is("lms-laps", "the end-of-race countdown getter", img, LML_COUNTDOWN_RVA, prologue, sizeof prologue) ||
+        !plat_hook("lms-laps: end countdown", img + LML_COUNTDOWN_RVA, (void *)lml_countdown, (void **)&g_lml_countdown_orig)) {
+        return 0;
+    }
+    log_begin();
+    log_raw("hook: lms-laps: the game's \"race ends in\" countdown reads 0 while Last Man Standing runs (game+0x774670)\n");
     return 1;
 }
