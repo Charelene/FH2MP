@@ -17,8 +17,8 @@ import (
 // from the LapScore messages it already reads (lastManSurvivors) only to end the race, because the stock end rules (everybody finished, the
 // time after the first finisher) would end an Elimination event early.
 const (
-	// LastManMinPlayers: with two racers the mode is a one-lap duel, so a request or a start with fewer than three is refused (no event).
-	LastManMinPlayers = 3
+	// LastManMinPlayers: a request or a start with fewer racers than this is refused (no event); two is a duel, the least that can eliminate anybody.
+	LastManMinPlayers = 2
 	// lastManEndDelay is how long the race runs on after one survivor is left: the game's own win delay is 2 s (CEliminationEndCondition's +8).
 	lastManEndDelay = 3.0
 	// lastManMaxSeconds ends an Elimination race that never reaches one survivor (a racer that stopped driving).
