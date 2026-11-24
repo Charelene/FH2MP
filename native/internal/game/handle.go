@@ -481,6 +481,11 @@ loop:
 			busy := w.CloseFinishedEvent()
 			if !w.Roadtrip {
 				w.SetLastMan(peer.wantsLastMan(w.Mono()), peer, "its Game Type at the race request", false)
+				if n := w.lastManLobby(); w.LastMan && n < LastManMinPlayers {
+					w.refuseLastMan(peer, n, "race request")
+					w.Logf("%d MsgRequestRace (owner %d) ignored: Last Man Standing needs %d players, %d here", addr.Port, peer.Owner, LastManMinPlayers, n)
+					continue
+				}
 			}
 			w.AcceptRequestedOptions(peer)
 			if !w.Roadtrip {

@@ -17,7 +17,7 @@ import (
 // from the LapScore messages it already reads (lastManSurvivors) only to end the race, because the stock end rules (everybody finished, the
 // time after the first finisher) would end an Elimination event early.
 const (
-	// LastManMinPlayers: with two racers the mode is a one-lap duel, so a start with fewer than three racers runs as a normal race.
+	// LastManMinPlayers: with two racers the mode is a one-lap duel, so a request or a start with fewer than three is refused (no event).
 	LastManMinPlayers = 3
 	// lastManEndDelay is how long the race runs on after one survivor is left: the game's own win delay is 2 s (CEliminationEndCondition's +8).
 	lastManEndDelay = 3.0
@@ -127,16 +127,42 @@ func (w *World) lastManRacers(leader *Peer) int {
 	return n
 }
 
-// checkLastManStart runs at the event start: with fewer than LastManMinPlayers racers the event is a normal race (the options go out again).
-func (w *World) checkLastManStart(leader *Peer) {
+// lastManLobby is the number of players that could race now: connected clients that are in the world.
+func (w *World) lastManLobby() int {
+	n := 0
+	for _, q := range w.Peers.Values() {
+		if q.Connected && q.Entered {
+			n++
+		}
+	}
+	return n
+}
+
+// refuseLastMan turns the pick down: fewer than LastManMinPlayers can race, so there is no event (a Last Man Standing race is never run as a
+// normal race behind the leader's back). The options go back to a normal race for whoever sets up next, and the leader is told why.
+func (w *World) refuseLastMan(leader *Peer, n int, when string) {
+	w.SetLastMan(false, leader, fmt.Sprintf("refused at the %s: %d player(s), Last Man Standing needs %d", when, n, LastManMinPlayers), false)
+	w.applyMode()
+	for _, q := range w.Peers.Values() {
+		if q.Connected {
+			w.SendGameOptions(q, nil)
+		}
+	}
+	w.NotifyPlayer(leader, "lastman", 10, fmt.Sprintf("Last Man Standing needs %d racers.", LastManMinPlayers))
+}
+
+// lastManShort runs at the event start: with fewer than LastManMinPlayers racers there is no event. -> true when it ended the start.
+func (w *World) lastManShort(leader *Peer) bool {
 	if !w.LastMan || w.Roadtrip {
-		return
+		return false
 	}
-	if n := w.lastManRacers(leader); n < LastManMinPlayers {
-		w.SetLastMan(false, leader, fmt.Sprintf("only %d racer(s), Last Man Standing needs %d", n, LastManMinPlayers), false)
-		w.applyMode()
-		w.NotifyPlayer(leader, "lastman", 10, fmt.Sprintf("Last Man Standing needs %d racers: this one runs as a normal race.", LastManMinPlayers))
+	n := w.lastManRacers(leader)
+	if n >= LastManMinPlayers {
+		return false
 	}
+	w.refuseLastMan(leader, n, "event start")
+	w.EndEvent(fmt.Sprintf("Last Man Standing needs %d racers, %d ready", LastManMinPlayers, n), false)
+	return true
 }
 
 // lastManTick is the end rule of a Last Man Standing race: it ends when one racer is left, nobody is, or the time cap passes.

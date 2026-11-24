@@ -97,7 +97,8 @@ func TestLastManWritesEndConditionAndTakesItBack(t *testing.T) {
 	}
 }
 
-// Fewer than three racers: the start runs as a normal race, and the options say so.
+// Fewer than three racers: there is no event. The pick is turned down, the options go back to a normal race, and the leader is told; it is
+// never run as a normal race behind the leader's back.
 func TestLastManNeedsThreeRacers(t *testing.T) {
 	r := newModsRig(t, 3, false)
 	w, leader := r.w, r.peers[0]
@@ -107,15 +108,31 @@ func TestLastManNeedsThreeRacers(t *testing.T) {
 		p.Entered = true
 	}
 	r.peers[1].ConsoleVars[4] = true // one other racer is ready: two racers
-	w.checkLastManStart(leader)
-	if w.LastMan || endType(t, w.GameOptions) != 1 {
-		t.Fatalf("a two-racer event stayed Last Man Standing: %v, type %d", w.LastMan, endType(t, w.GameOptions))
+	if !w.lastManShort(leader) {
+		t.Fatal("a two-racer start was not stopped")
+	}
+	if w.LastMan || w.Event != nil || endType(t, w.GameOptions) != 1 {
+		t.Fatalf("a refused start left Last Man Standing behind: %v, event %v, type %d", w.LastMan, w.Event != nil, endType(t, w.GameOptions))
+	}
+	if !strings.Contains(strings.Join(r.log, "\n"), "refused at the event start: 2 player(s), Last Man Standing needs 3") {
+		t.Fatalf("no line for the refusal: %q", r.log)
 	}
 	w.SetLastMan(true, leader, "test", true)
-	r.peers[2].ConsoleVars[4] = true
-	w.checkLastManStart(leader)
-	if !w.LastMan {
-		t.Fatal("a three-racer event was turned into a normal race")
+	r.peers[1].ConsoleVars[4], r.peers[2].ConsoleVars[4] = true, true // the refused start cleared every Ready
+	if w.lastManShort(leader) || !w.LastMan {
+		t.Fatal("a three-racer start was stopped")
+	}
+	// the lobby count a race request sees
+	if w.lastManLobby() != 3 {
+		t.Fatalf("lobby count %d", w.lastManLobby())
+	}
+	r.peers[2].Entered = false
+	if w.lastManLobby() != 2 {
+		t.Fatalf("a player that is not in the world counted: %d", w.lastManLobby())
+	}
+	w.refuseLastMan(leader, 2, "race request")
+	if w.LastMan || endType(t, w.GameOptions) != 1 {
+		t.Fatalf("a refused request left Last Man Standing behind: %v", w.LastMan)
 	}
 }
 

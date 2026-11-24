@@ -962,8 +962,8 @@ func (w *World) StartEvent(leader *Peer) { w.StartEventWith(leader, nil) }
 // StartEventWith starts the event with participants chosen elsewhere (a Car Meet Showdown's racers, the leader first); nil = StartEvent's
 // choice.
 func (w *World) StartEventWith(leader *Peer, chosen []*Peer) {
-	if chosen == nil {
-		w.checkLastManStart(leader)
+	if chosen == nil && w.lastManShort(leader) {
+		return
 	}
 	if !w.Roadtrip {
 		opt := w.GameOptions
