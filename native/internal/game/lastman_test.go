@@ -357,3 +357,93 @@ func TestLastManPlace(t *testing.T) {
 		t.Fatalf("place %d/%d after one is out, want 2/2", p, n)
 	}
 }
+
+func lmToasts(p *Peer) []string {
+	var out []string
+	for _, t := range p.LmToasts {
+		out = append(out, t.Title+" / "+t.Sub)
+	}
+	return out
+}
+
+// The pop-ups: the warmup lap, the first lap, the warning to the last racer, the elimination to all, the final and the winner.
+func TestLastManPopUps(t *testing.T) {
+	r, w, ev := lmRace(t, 3)
+	a, b, c := r.peers[0], r.peers[1], r.peers[2]
+	lmReport(ev, a, 0, 0.9)
+	lmReport(ev, b, 0, 0.8)
+	lmReport(ev, c, 0, 0.7)
+	t0 := r.clk.t
+	w.CheckRaceEnd(t0 + 1)
+	if got := lmToasts(a); len(got) != 1 || got[0] != "Warmup lap / Nobody goes out yet" {
+		t.Fatalf("the warmup pop-up: %v", got)
+	}
+	lmReport(ev, a, 1, 1.1)
+	w.CheckRaceEnd(t0 + 60)
+	if got := lmToasts(b); len(got) != 2 || got[1] != "Warmup lap done / Last place out every 30 s" {
+		t.Fatalf("the first lap pop-up: %v", got)
+	}
+	w.CheckRaceEnd(t0 + 60 + lastManCycleSeconds - lastManWarnSeconds)
+	if got := lmToasts(c); len(got) != 3 || got[2] != "About to be eliminated / Floor it! 10 s" {
+		t.Fatalf("the warning to the last racer: %v", got)
+	}
+	if got := lmToasts(a); len(got) != 2 {
+		t.Fatalf("a racer that is not last was warned: %v", got)
+	}
+	w.CheckRaceEnd(t0 + 60 + lastManCycleSeconds)
+	if got := lmToasts(c); got[len(got)-1] != "Eliminated / You are out. Keep driving" {
+		t.Fatalf("the eliminated racer's pop-up: %v", got)
+	}
+	if got := lmToasts(a); got[len(got)-2] != "Eliminated / Player 3 is out" {
+		t.Fatalf("the others' pop-up: %v", got)
+	}
+	long := lmClip("Ünïcode name that is longer than forty-five bytes for sure!!", lmToastSubMax)
+	if len(long) > lmToastSubMax || !utf8ValidString(long) {
+		t.Fatalf("a clipped line %q is %d bytes or cut inside a character", long, len(long))
+	}
+}
+
+func utf8ValidString(s string) bool {
+	for _, r := range s {
+		if r == '�' {
+			return false
+		}
+	}
+	return true
+}
+
+// The pop-ups go out after the reply to the shim's request, signed, until they are old, and only to a world that runs Last Man Standing.
+func TestLastManPopUpDatagram(t *testing.T) {
+	r := newModsRig(t, 2, false)
+	w, p := r.w, r.peers[0]
+	lastManOptions(t, w)
+	w.LastMan = true
+	w.lmToast(p, lmKindOut, 0, "Eliminated", "Fox is out")
+	r.clk.t++
+	before := len(r.sock.sent)
+	r.hub.Handle(eventoptsTestRequest(r.keys[0], modsVecEpoch, p.Xuid, 1, eventoptsNone), p.Addr)
+	if len(r.sock.sent)-before != 2 {
+		t.Fatalf("%d datagrams, want the reply and one pop-up", len(r.sock.sent)-before)
+	}
+	d := r.sock.sent[len(r.sock.sent)-1].data
+	if len(d) != eventoptsToast+32 || d[19] != 3 || string(d[60:70]) != "Eliminated" || d[58] != 10 || d[59] != 10 || string(d[88:98]) != "Fox is out" {
+		t.Fatalf("the pop-up datagram is wrong: type %d, %d bytes, % x", d[19], len(d), d[:100])
+	}
+	if want := signed(d[:eventoptsToast], r.keys[0]); string(want) != string(d) {
+		t.Fatal("the pop-up is not signed with the player's key")
+	}
+	r.clk.t += lmToastKeep + 1
+	before = len(r.sock.sent)
+	r.hub.Handle(eventoptsTestRequest(r.keys[0], modsVecEpoch, p.Xuid, 2, eventoptsNone), p.Addr)
+	if len(r.sock.sent)-before != 1 {
+		t.Fatalf("an old pop-up was sent again: %d datagrams", len(r.sock.sent)-before)
+	}
+	w.LastMan = false
+	w.lmToast(p, lmKindOut, 0, "Eliminated", "late")
+	r.clk.t++
+	before = len(r.sock.sent)
+	r.hub.Handle(eventoptsTestRequest(r.keys[0], modsVecEpoch, p.Xuid, 3, eventoptsNone), p.Addr)
+	if len(r.sock.sent)-before != 1 {
+		t.Fatalf("a world that is not Last Man Standing sent a pop-up: %d datagrams", len(r.sock.sent)-before)
+	}
+}

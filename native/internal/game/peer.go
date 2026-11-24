@@ -160,6 +160,7 @@ type Peer struct {
 	InvisibleLogged         bool
 	RepairNotified          map[int64]float64
 	NoticedAt               map[string]float64 // Message Center notices sent to this player by key (NotifyPlayer)
+	LmToasts                []*lmToast         // Last Man Standing pop-ups still being sent (lmtoast.go)
 	TopKmh                  float64
 	HardS, SoftS            float64
 	SpeedFlagged            map[string]struct{}

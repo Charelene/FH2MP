@@ -163,4 +163,9 @@ func (h *Hub) eventoptsHandle(data []byte, addr Addr, only *World) {
 		}
 	}
 	h.Sock.SendTo(signed(reply, key), addr)
+	if world.LastMan {
+		for _, t := range peer.lmPending(now) {
+			h.Sock.SendTo(signed(eventoptsToastPacket(data, t), key), addr)
+		}
+	}
 }

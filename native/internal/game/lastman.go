@@ -50,6 +50,7 @@ type LastManState struct {
 	Phase     int
 	CycleAt   float64 // when the running cycle ends (mono)
 	Warned    bool    // the racer in last place was warned in this cycle
+	Started   bool    // the warmup lap pop-up was sent
 	Out       map[*Peer]bool
 	OutOrder  []*Peer       // eliminated, first out first
 	FinalLaps map[*Peer]int // laps each racer had when the final began
@@ -269,7 +270,7 @@ func (w *World) refuseLastMan(leader *Peer, n int, when string) {
 			w.SendGameOptions(q, nil)
 		}
 	}
-	w.NotifyPlayer(leader, "lastman", 10, fmt.Sprintf("Last Man Standing needs %d racers.", LastManMinPlayers))
+	w.lmToast(leader, lmKindInfo, 0, "Last man standing", fmt.Sprintf("Needs %d racers", LastManMinPlayers))
 }
 
 // lastManShort runs at the event start: with fewer than LastManMinPlayers racers there is no event. -> true when it ended the start.
@@ -307,9 +308,9 @@ func (w *World) lastManEliminate(q *Peer, now float64) {
 			continue
 		}
 		if p == q {
-			w.NotifyPlayer(p, "lm-out", 0, "You were eliminated.")
+			w.lmToast(p, lmKindOut, 0, "Eliminated", "You are out. Keep driving")
 		} else {
-			w.NotifyPlayer(p, fmt.Sprintf("lm-out-%d", q.Owner), 0, w.lmName(q)+" was eliminated.")
+			w.lmToast(p, lmKindOut, 0, "Eliminated", w.lmName(q)+" is out")
 		}
 	}
 }
@@ -323,6 +324,9 @@ func (w *World) lastManFinal(now float64) {
 		st.FinalLaps[q] = w.lmLaps(q)
 	}
 	w.Logf("last man standing: %d racer(s) left, the next lap completed wins", len(st.FinalLaps))
+	for _, q := range w.lmAlive() {
+		w.lmToast(q, lmKindInfo, 0, "Final", "Next lap completed wins")
+	}
 }
 
 // lastManTick runs the race: the warmup lap, the 30 s cycles, the final, and the end.
@@ -343,12 +347,21 @@ func (w *World) lastManTick(now float64) {
 		}
 		return
 	}
+	if !st.Started {
+		st.Started = true
+		for _, p := range alive {
+			w.lmToast(p, lmKindInfo, 0, "Warmup lap", "Nobody goes out yet")
+		}
+	}
 	switch st.Phase {
 	case lmWarmup:
 		for _, q := range alive {
 			if w.lmLaps(q) >= 1 {
 				st.Phase, st.CycleAt, st.Warned = lmCycle, now+lastManCycleSeconds, false
 				w.Logf("last man standing: owner %d completed the warmup lap; the first %.0f s cycle starts, %d racer(s) in", q.Owner, lastManCycleSeconds, len(alive))
+				for _, p := range alive {
+					w.lmToast(p, lmKindInfo, 0, "Warmup lap done", "Last place out every 30 s")
+				}
 				break
 			}
 		}
@@ -360,7 +373,7 @@ func (w *World) lastManTick(now float64) {
 		last := w.lmLast(alive)
 		if !st.Warned && now >= st.CycleAt-lastManWarnSeconds {
 			st.Warned = true
-			w.NotifyPlayer(last, "lm-warn", 0, fmt.Sprintf("About to be eliminated, floor it! %.0f s", lastManWarnSeconds))
+			w.lmToast(last, lmKindWarning, 0, "About to be eliminated", fmt.Sprintf("Floor it! %.0f s", lastManWarnSeconds))
 		}
 		if now >= st.CycleAt {
 			w.lastManEliminate(last, now)
@@ -375,6 +388,11 @@ func (w *World) lastManTick(now float64) {
 				t := now + lastManEndDelay
 				st.EndAt, st.Winner = &t, q
 				w.Logf("last man standing: owner %d completed the final lap and wins", q.Owner)
+				for _, p := range ev.People {
+					if p.Connected {
+						w.lmToast(p, lmKindWinner, 0, "Last man standing", w.lmName(q)+" wins")
+					}
+				}
 				break
 			}
 		}

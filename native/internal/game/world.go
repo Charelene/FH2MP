@@ -337,6 +337,7 @@ type World struct {
 	ModdedCars           bool            // the leader allowed car packs' own cars in the pending or running event (eventopts.go)
 	LastMan              bool            // the leader picked Last Man Standing for the pending or running event (lastman.go)
 	lastManPrev          *lmSavedOptions // the leader's own laps and teams before Last Man Standing wrote its options (lastman.go)
+	lmToastSeq           uint32          // the id of the last Last Man Standing pop-up
 
 	raceClock    [2]int64
 	raceProgress struct {
