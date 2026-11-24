@@ -195,10 +195,12 @@ func (w *World) lastManTick(now float64) {
 		if ev.Laps != nil {
 			l, _ = ev.Laps.Get(q)
 		}
-		gone := !q.Connected || ev.Finished.Has(q) || ev.Quit[q]
+		// A racer whose game sent its final score is the winner as much as a dropped one (nothing says which): only a racer that left is out of the count, the laps tell
+		// the rest. Counting it out ended the race wrongly in a duel (the winner finished, "2 of 2 still in", the race never ended; dev 2026-11-24).
+		gone := !q.Connected || ev.Quit[q]
 		laps = append(laps, l)
 		out = append(out, gone)
-		if !gone {
+		if !gone && !ev.Finished.Has(q) {
 			alive++
 		}
 	}

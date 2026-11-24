@@ -273,3 +273,31 @@ func TestLastManIgnoresTheLeadersOptionWrites(t *testing.T) {
 		t.Fatalf("the write changed the options (type %d) or was answered (%d messages)", endType(t, w.GameOptions), len(leader.Outbox)-sent)
 	}
 }
+
+// A racer that has sent its final score is not out of the count: in a duel the winner finishes its lap first, the other is behind, one survivor is left
+// and the race ends (it did not on dev, 2026-11-24: the winner was counted out and the count stayed at two).
+func TestLastManWinnerFinishingDoesNotHideTheSurvivorCount(t *testing.T) {
+	r := newLoadRig(t, 2)
+	w := r.w
+	ev := w.Event
+	w.LastMan = true
+	ev.LastMan = &LastManState{Survivors: -1}
+	ev.Laps = omap.New[*Peer, int]()
+	w.advanceEvent(ev, StageGrid, "test")
+	w.advanceEvent(ev, StageRacing, "test")
+	ev.RacingSince = r.clk.t
+	for _, p := range r.peers {
+		p.LastRx = r.clk.t
+	}
+	ev.Laps.Set(r.peers[0], 1)
+	ev.Laps.Set(r.peers[1], 0)
+	ev.Finished.Set(r.peers[0], r.clk.t) // the winner's game sent its final score
+	w.CheckRaceEnd(r.clk.t)
+	if ev.LastMan.Survivors != 1 || ev.LastMan.EndAt == nil {
+		t.Fatalf("survivors %d, end scheduled %v", ev.LastMan.Survivors, ev.LastMan.EndAt != nil)
+	}
+	w.CheckRaceEnd(r.clk.t + lastManEndDelay + 0.1)
+	if !ev.Over {
+		t.Fatal("the duel did not end")
+	}
+}
