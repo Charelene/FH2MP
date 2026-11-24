@@ -381,8 +381,7 @@ func lmToasts(p *Peer) []string {
 	return out
 }
 
-// The pop-ups are facts only: who is out (to the others, not to the one that is out) and who wins. Nothing explains the mode; the warning to the
-// last placed racer is the state datagram's flag (TestLastManState).
+// No pop-ups: the table and the HUD say who is out and who wins.
 func TestLastManPopUps(t *testing.T) {
 	r, w, ev := lmRace(t, 3)
 	a, b, c := r.peers[0], r.peers[1], r.peers[2]
@@ -400,11 +399,10 @@ func TestLastManPopUps(t *testing.T) {
 		}
 	}
 	w.CheckRaceEnd(t0 + 60 + lastManCycleSeconds)
-	if got := lmToasts(c); len(got) != 0 {
-		t.Fatalf("the eliminated racer got a pop-up: %v", got)
-	}
-	if got := lmToasts(a); len(got) != 1 || got[0] != "Player 3 / is out" {
-		t.Fatalf("the others' pop-up: %v", got)
+	for _, p := range []*Peer{a, b, c} {
+		if got := lmToasts(p); len(got) != 0 {
+			t.Fatalf("a pop-up after an elimination: %v", got)
+		}
 	}
 	long := lmClip("Ünïcode name that is longer than forty-five bytes for sure!!", lmToastSubMax)
 	if len(long) > lmToastSubMax || !utf8ValidString(long) {
@@ -478,6 +476,9 @@ func TestLastManState(t *testing.T) {
 		t.Fatalf("the leader has flags %d", flags)
 	}
 	w.CheckRaceEnd(t0 + 50 + lastManCycleSeconds)
+	if _, _, _, _, tenths := w.lmState(b, t0+81); tenths != 2 {
+		t.Fatalf("the final lap count in the state: %d, want 2 (the laps of the racers still in, plus one)", tenths)
+	}
 	if phase, flags, place, in, _ := w.lmState(c, t0+81); phase != 3 || flags != lmFlagOut || place != 0 || in != 2 {
 		t.Fatalf("after the elimination: phase %d flags %d place %d of %d", phase, flags, place, in)
 	}

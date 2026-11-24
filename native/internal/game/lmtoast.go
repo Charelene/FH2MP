@@ -119,6 +119,9 @@ func (w *World) lmState(p *Peer, now float64) (phase, flags, place, in byte, ten
 			tenths = uint16(left*10 + 0.5)
 		}
 	}
+	if phase >= 3 && w.lmFinalLaps > 0 { // the final lap count rides in the field the cycle clock uses: the client puts it into the game's laps end condition
+		tenths = uint16(w.lmFinalLaps)
+	}
 	return
 }
 

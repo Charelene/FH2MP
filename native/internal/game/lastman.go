@@ -306,14 +306,6 @@ func (w *World) lastManEliminate(q *Peer, now float64) {
 	left := len(w.lmAlive())
 	w.ev("last_man_out", kv("owner", q.Owner), kv("left", left))
 	w.Logf("last man standing: owner %d eliminated (laps %d, progress %.3f); %d racer(s) left", q.Owner, w.lmLaps(q), w.Event.Progress[q], left)
-	for _, p := range w.Event.People {
-		if !p.Connected {
-			continue
-		}
-		if p != q { // the eliminated racer's own HUD says it
-			w.lmToast(p, lmKindOut, 0, w.lmName(q), "is out")
-		}
-	}
 }
 
 // lastManSetLaps writes the lap count into the options and sends them to every client: the final lap is the game's own last lap, so the game finishes the
@@ -403,11 +395,6 @@ func (w *World) lastManTick(now float64) bool {
 				t := now
 				st.EndAt, st.Winner = &t, q
 				w.Logf("last man standing: owner %d completed the final lap and wins", q.Owner)
-				for _, p := range ev.People {
-					if p.Connected {
-						w.lmToast(p, lmKindWinner, 0, w.lmName(q), "wins")
-					}
-				}
 				break
 			}
 		}
