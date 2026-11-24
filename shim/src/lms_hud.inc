@@ -21,13 +21,12 @@
 #define LMH_CARD(sw, colour) \
     "<Grid HorizontalAlignment=\"Left\" VerticalAlignment=\"Top\" Margin=\"96,84,0,0\" Width=\"330\" Height=\"104\" " \
     "Visibility=\"{Binding " sw ", Converter={StaticResource A_FZBooleanToVisibilityConverter}}\">" \
-    "<local:FZMaterial Preset=\"{DynamicResource A_FZMaterialPresetRoundtangle_HudItem}\" Color=\"" colour "\" />" \
-    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudMediumLarge}\" Text=\"{Binding T0}\" " \
-    "HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,14,0,0\" />" \
-    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"{Binding T1}\" " \
-    "HorizontalAlignment=\"Center\" VerticalAlignment=\"Bottom\" Margin=\"0,0,0,14\" />" \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudMediumLarge}\" Text=\"{Binding T0}\" Color=\"" colour "\" " \
+    "HorizontalAlignment=\"Left\" VerticalAlignment=\"Top\" Margin=\"0,14,0,0\" />" \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"{Binding T1}\" Color=\"" colour "\" " \
+    "HorizontalAlignment=\"Left\" VerticalAlignment=\"Top\" Margin=\"0,58,0,0\" />" \
     "</Grid>"
-static const char g_lmh_xaml[] = LMH_CARD("B0", "#FF14181E") LMH_CARD("B1", "#FFB3141C");
+static const char g_lmh_xaml[] = LMH_CARD("B0", "#FFFFFFFF") LMH_CARD("B1", "#FFFF3B3B");
 
 static const FH2HudInterface *g_lmh;                 /* NULL: no layer (older platform, or it was refused) */
 static int g_lmh_canvas;

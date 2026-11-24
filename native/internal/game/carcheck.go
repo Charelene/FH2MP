@@ -438,6 +438,7 @@ func (w *World) lightbarHood(peer *Peer, words []uint32, car int64) (int, uint32
 
 func (w *World) CheckParts(peer *Peer, size int, payload bits.Int, oid int) (bool, bool, int, bits.Int) {
 	w.standinApplied = false
+	w.addonReal = nil
 	w.addonApplied = false
 	if PartPolicy == "off" {
 		return false, false, size, payload
@@ -499,6 +500,7 @@ func (w *World) CheckParts(peer *Peer, size int, payload bits.Int, oid int) (boo
 				peer.Addr.Port, peer.Owner, peer.Xuid, m.Uint64(), car, words[2])
 			return true, true, size, payload
 		}
+		lbSlot, lbOrig, origPayload := -1, uint32(0), payload
 		if hood, stock, ok := w.lightbarHood(peer, words, car); ok {
 			// PoliceLightbars' roof lightbar (a Hood upgrade) on a player whose game has the add-on: the others who have it get the setup as
 			// sent (objhandle's real version, RealCarsFor), everyone else the car's stock hood, which their games can draw. The owner keeps theirs.
@@ -506,6 +508,7 @@ func (w *World) CheckParts(peer *Peer, size int, payload bits.Int, oid int) (boo
 			fixed[hood] = stock
 			if v, err := playersetup.PartsValue(fixed); err == nil {
 				w.addonApplied = true
+				lbSlot, lbOrig = hood, words[hood]
 				words = fixed
 				payload = parts.WriteParts(payload, decoded[playersetup.Parts].Offset, words)
 				values[playersetup.Parts] = v
@@ -528,8 +531,18 @@ func (w *World) CheckParts(peer *Peer, size int, payload bits.Int, oid int) (boo
 					w.addonApplied = false
 					if v, err := playersetup.PartsValue(fixed); err == nil {
 						repair = map[int]bits.Int{playersetup.Parts: v}
+						owner := repair
+						if lbSlot >= 0 { // PoliceLightbars' hood stays in the event: the owner and the others who have the add-on keep it, the rest get the stock hood
+							real := append([]uint32(nil), fixed...)
+							real[lbSlot] = lbOrig
+							if rv, err := playersetup.PartsValue(real); err == nil {
+								w.addonApplied = true
+								w.addonReal = &relayVariant{size, parts.WriteParts(origPayload, decoded[playersetup.Parts].Offset, real)}
+								owner = map[int]bits.Int{playersetup.Parts: rv}
+							}
+						}
 						values[playersetup.Parts] = v
-						w.CorrectOwnerSetup(peer, oid, repair)
+						w.CorrectOwnerSetup(peer, oid, owner)
 						size, payload, _ = encodeValues(values)
 						return true, peer.KickReason != nil, size, payload
 					}

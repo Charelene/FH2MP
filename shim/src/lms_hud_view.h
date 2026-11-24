@@ -42,8 +42,6 @@ static void lmh_view(const lms_state_t *s, unsigned age_ms, lmh_view_t *v)
     if (out) {
         v->alert = 1;
         lmh_put(v->t0, "ELIMINATED");
-        lmh_uint(lmh_put(v->t1, "STILL RACING: "), s->in);
-        lmh_put(v->chip, "OUT");
         return;
     }
     switch (s->phase) {
@@ -53,13 +51,11 @@ static void lmh_view(const lms_state_t *s, unsigned age_ms, lmh_view_t *v)
     case 2:
         d = lmh_uint(v->t0, secs / 60);
         *d++ = ':'; *d++ = (char)('0' + (secs % 60) / 10); *d++ = (char)('0' + secs % 10); *d = 0;
-        lmh_put(v->t1, last ? "FLOOR IT!" : "NEXT ELIMINATION");
         v->alert = last;
         if (last && secs >= 1 && secs <= LMH_RING_SECONDS) v->ring = secs;
         break;
     case 3:
-        lmh_put(v->t0, "FINAL DUEL");
-        lmh_put(v->t1, "LAST TWO LEFT");
+        lmh_put(v->t0, "FINAL");
         break;
     default:
         lmh_put(v->t0, "RACE OVER");

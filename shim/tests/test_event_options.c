@@ -502,20 +502,20 @@ int main(int argc, char **argv)
         lmh_view(&warm, 0, &v);
         CHECK(v.shown && !v.alert && !strcmp(v.t0, "WARMUP LAP") && !v.t1[0] && !strcmp(v.chip, "POS 3/5") && !v.ring);
         lmh_view(&cycle, 0, &v);
-        CHECK(v.shown && !v.alert && !strcmp(v.t0, "0:30") && !strcmp(v.t1, "NEXT ELIMINATION") && !strcmp(v.chip, "POS 2/5") && !v.ring);
+        CHECK(v.shown && !v.alert && !strcmp(v.t0, "0:30") && !v.t1[0] && !strcmp(v.chip, "POS 2/5") && !v.ring);
         lmh_view(&cycle, 1200, &v);                                            /* the countdown runs on from when the state came */
         CHECK(!strcmp(v.t0, "0:29"));
         lmh_view(&last, 0, &v);                                                /* last place, 8.5 s left: red, the ring is up */
-        CHECK(v.alert && !strcmp(v.t0, "0:09") && !strcmp(v.t1, "FLOOR IT!") && v.ring == 9 && !strcmp(v.chip, "POS 5/5"));
+        CHECK(v.alert && !strcmp(v.t0, "0:09") && !v.t1[0] && v.ring == 9 && !strcmp(v.chip, "POS 5/5"));
         last.tenths = 20; lmh_view(&last, 2000, &v);                                /* nothing left: no ring at 0 */
         CHECK(v.alert && !strcmp(v.t0, "0:00") && !v.ring);
         last.tenths = 250;
         lmh_view(&last, 0, &v);                                                /* last but with 25 s to go: red card, no ring yet */
         CHECK(v.alert && v.ring == 0 && !strcmp(v.t0, "0:25"));
         lmh_view(&out, 0, &v);
-        CHECK(v.alert && !strcmp(v.t0, "ELIMINATED") && !strcmp(v.t1, "STILL RACING: 4") && !strcmp(v.chip, "OUT") && !v.ring);
+        CHECK(v.alert && !strcmp(v.t0, "ELIMINATED") && !v.t1[0] && !v.chip[0] && !v.ring);
         lmh_view(&duel, 0, &v);
-        CHECK(!v.alert && !strcmp(v.t0, "FINAL DUEL") && !strcmp(v.chip, "POS 1/2"));
+        CHECK(!v.alert && !strcmp(v.t0, "FINAL") && !v.t1[0] && !strcmp(v.chip, "POS 1/2"));
         lmh_view(&over, 0, &v);
         CHECK(!strcmp(v.t0, "RACE OVER"));
         lmh_view(&cycle, LMH_SILENT_MS + 1, &v);                               /* silence: nothing shown */

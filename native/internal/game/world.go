@@ -259,8 +259,9 @@ type rxState struct {
 
 // World is one lobby: the peers of one world with their own race / Road Trip state (= fh2mp_server.Server).
 type World struct {
-	standinApplied bool // the last CheckParts put a stand-in car in place of a custom car (objhandle keeps the real version)
-	addonApplied   bool // the last CheckParts put a stock part in place of an add-on's (objhandle keeps the real version)
+	standinApplied bool          // the last CheckParts put a stand-in car in place of a custom car (objhandle keeps the real version)
+	addonReal      *relayVariant // with addonApplied: the version the others who have the add-on get when it is not the object as sent (an event repair that keeps the lightbar)
+	addonApplied   bool          // the last CheckParts put a stock part in place of an add-on's (objhandle keeps the real version)
 	Tag            string
 	Out            *LogOut
 	Clk            Clock

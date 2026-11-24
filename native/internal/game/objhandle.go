@@ -97,6 +97,9 @@ func (w *World) handleObject(peer *Peer, r rd, br *bits.Reader, mtype int, data 
 		}
 		if (w.standinApplied && w.HasCustomCars(peer)) || w.addonApplied {
 			real = &relayVariant{rs, rp}
+			if w.addonApplied && w.addonReal != nil {
+				real = w.addonReal
+			}
 		}
 		payload = w.NotePlayerChoices(peer, rs, rp, size, payload)
 		w.RetryRefusedReady(peer)
