@@ -35,14 +35,16 @@
     "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"{Binding T3}\" " \
     "HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,80,0,0\" />" \
     "</Grid>"
-/* the elimination pop-up where the game's own notifications are (bottom centre): the racer's name in the game's yellow, B3 */
+/* the elimination pop-up in the look of the game's "Race to the Destination!" line: a yellow info dot at the top left, the racer's name in the game's yellow, B3 */
 #define LMH_POPUP \
-    "<Grid HorizontalAlignment=\"Center\" VerticalAlignment=\"Bottom\" Margin=\"0,0,0,230\" " \
+    "<Grid HorizontalAlignment=\"Left\" VerticalAlignment=\"Top\" Margin=\"96,52,0,0\" " \
     "Visibility=\"{Binding B3, Converter={StaticResource A_FZBooleanToVisibilityConverter}}\">" \
-    "<local:FZMaterial Preset=\"{DynamicResource A_FZMaterialPresetRoundtangle_HudItem}\" Color=\"#E61A1A1A\" />" \
-    "<StackPanel Orientation=\"Horizontal\" Margin=\"28,12,28,12\">" \
-    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudMedium}\" Text=\"{Binding T4}\" Color=\"#FFFFD200\" />" \
-    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudMedium}\" Text=\"ELIMINATED!\" Color=\"#FFFFFFFF\" Margin=\"10,0,0,0\" />" \
+    "<StackPanel Orientation=\"Horizontal\">" \
+    "<Grid Width=\"26\" Height=\"26\"><Ellipse Fill=\"#FFFFD200\" />" \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"i\" Color=\"#FF202020\" " \
+    "HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\" /></Grid>" \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"{Binding T4}\" Color=\"#FFFFD200\" Margin=\"14,0,0,0\" />" \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"eliminated!\" Color=\"#FFFFFFFF\" Margin=\"8,0,0,0\" />" \
     "</StackPanel></Grid>"
 static const char g_lmh_xaml[] = LMH_CARD("B0", "#FFFFFFFF") LMH_CARD("B1", "#FFFF3B3B") LMH_COUNTDOWN LMH_POPUP;
 

@@ -143,6 +143,32 @@ static int fake_add_row(void *collection, void *row)
     return g_row_count++;
 }
 
+static void fake_insert_row(void *collection, int index, void *row)
+{
+    int i;
+    CHECK(collection == (void *)g_rows);
+    InterlockedIncrement(&((struct object *)row)->count);
+    for (i = g_row_count; i > index; i--) g_rows[i] = g_rows[i - 1];
+    g_rows[index] = row;
+    g_row_count++;
+}
+
+static int fake_row_count(void *collection)
+{
+    CHECK(collection == (void *)g_rows);
+    return g_row_count;
+}
+
+static void fake_remove_row(void *collection, int index)
+{
+    struct object *row = g_rows[index];
+    int i;
+    CHECK(collection == (void *)g_rows && index >= 0 && index < g_row_count);
+    for (i = index; i < g_row_count - 1; i++) g_rows[i] = g_rows[i + 1];
+    g_row_count--;
+    evo_release(row);
+}
+
 static int evo_in_session(const unsigned char *img) { (void)img; return g_in_session; }
 static int g_lmp_shown_test;
 static void lmp_show(const lmp_t *t) { (void)t; g_lmp_shown_test++; }
@@ -251,6 +277,9 @@ int main(int argc, char **argv)
     g_evo.insert = fake_insert;
     g_evo.make_row = fake_make_row;
     g_evo.add_row = fake_add_row;
+    g_evo.insert_row = fake_insert_row;
+    g_evo.row_count = fake_row_count;
+    g_evo.remove_row = fake_remove_row;
     for (i = 0; i < 5; i++) g_evo.list_vtable[i] = &g_list_vt[i];
     g_evo.fn_vtable = &g_fn_vt;
     g_evo.notify = fake_notify;
@@ -393,8 +422,8 @@ int main(int argc, char **argv)
         drop_rows();
         block[2] = 1;
         evo_builder_hook(page, NULL, NULL, NULL);                                       /* a circuit */
-        CHECK(g_row_count == 3 && !strcmp(g_rows[0]->text, "Car Class"));
-        mode = g_rows[1];
+        CHECK(g_row_count == 3 && !strcmp(g_rows[1]->text, "Car Class"));             /* Game Type goes on top, Modded cars at the end */
+        mode = g_rows[0];
         modded = g_rows[2];
         CHECK(g_evo_mode_row == mode && g_evo_row == modded && strstr(g_log, "a circuit race: the Game Type row") != NULL);
         CHECK(mode->kind == K_ROW && mode->selected == 0 && mode->count == 1);
@@ -414,7 +443,7 @@ int main(int argc, char **argv)
         CHECK(evo_mode_to_say(g_now) == 1 && evo_choice_to_say(g_now) == 1);
         set_row(mode, 0);
         CHECK(evo_mode_to_say(g_now) == 0);
-        set_row(g_rows[0], 1);
+        set_row(g_rows[1], 1);
         CHECK(evo_mode_to_say(g_now) == 0);                                              /* the game's own row is nobody's business */
         set_row(mode, 1);
         /* the leader starts the event: the choice is said for a while after, then no more; a new screen starts at Normal Race */
@@ -522,6 +551,28 @@ int main(int argc, char **argv)
         CHECK(!v.shown);
         lmh_view(NULL, 0, &v);
         CHECK(!v.shown);
+    }
+
+    {   /* Last Man Standing picked: Teams (index 2) and Laps (index 6) go off a screen of the 8 expected rows, and nothing is taken off any other */
+        static const char *const names[8] = {"Game Type", "Car Class", "Teams", "Weather", "Time of Day", "Collisions", "Laps", "Modded cars"};
+        int i;
+        g_row_count = 0;
+        for (i = 0; i < 8; i++) {
+            struct object *r = new_object(K_ROW);
+            strcpy(r->text, names[i]);
+            r->count = 2;                       /* the collection's and a spare: the fake release drops one */
+            g_rows[g_row_count++] = r;
+        }
+        g_evo_collection = (void *)g_rows;
+        InterlockedExchange(&g_evo_hidden, 0);
+        evo_hide_rows();
+        CHECK(g_row_count == 6 && !strcmp(g_rows[0]->text, "Game Type") && !strcmp(g_rows[1]->text, "Car Class") && !strcmp(g_rows[2]->text, "Weather") &&
+              !strcmp(g_rows[3]->text, "Time of Day") && !strcmp(g_rows[4]->text, "Collisions") && !strcmp(g_rows[5]->text, "Modded cars"));
+        evo_hide_rows();                        /* once */
+        CHECK(g_row_count == 6);
+        InterlockedExchange(&g_evo_hidden, 0);
+        evo_hide_rows();                        /* 6 rows are not the 8 expected: left alone */
+        CHECK(g_row_count == 6 && strstr(g_log, "has 6 rows, not the 8") != NULL);
     }
 
     printf(failed ? "event options: %d check(s) FAILED\n" : "event options: all checks passed\n", failed);

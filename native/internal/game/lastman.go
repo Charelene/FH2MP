@@ -24,10 +24,8 @@ const (
 	lastManCycleSeconds = 30.0
 	// lastManKeep is how many racers are left when the eliminations stop.
 	lastManKeep = 2
-	// lastManIdleCounter is that count before the final: longer than any race.
-	lastManIdleCounter = 3600.0
 	// lastManEndCounter is the game's own "race ends in" count after the first racer finished the final lap, in seconds.
-	lastManEndCounter = 3.0
+	lastManEndCounter = 5.0
 	// lastManFinishWait is how long after the winner's lap the race waits for the game to finish a racer by itself before it ends the race here.
 	lastManFinishWait = 20.0
 	// lastManMaxSeconds ends a race that never ends by itself (a racer that stopped driving).
@@ -203,14 +201,10 @@ func (w *World) modeOptions(size int, payload bits.Int) (int, bits.Int, error) {
 				return 0, nil, err
 			}
 		}
-		// the game's own countdown after the first racer finishes: long while racers are eliminated (an eliminated racer is finished by the shim and must not
-		// start the end for everybody), a few seconds in the final lap [guess: the game reads it when the first racer finishes]
-		counter := lastManIdleCounter
-		if w.lmFinalLaps > 0 {
-			counter = lastManEndCounter
-		}
-		if s2, p2, err := gameopts.SetVar(size, payload, gameopts.EndRaceCounterID, uint64(math.Float32bits(float32(counter)))); err == nil {
-			size, payload = s2, p2
+		if w.lmFinalLaps > 0 { // the game's own countdown after the first racer finished the final lap [guess: the game reads it when the first racer finishes]
+			if s2, p2, err := gameopts.SetVar(size, payload, gameopts.EndRaceCounterID, uint64(math.Float32bits(lastManEndCounter))); err == nil {
+				size, payload = s2, p2
+			}
 		}
 		return size, payload, nil
 	}

@@ -10,17 +10,62 @@
  * end counter runs out. FH2MP_NO_LMSLAPS=1 turns it off. */
 #define LML_UPDATE_RVA 0x9a1780u
 #define LML_NUMLAPS_OFF 0xcu
+/* An eliminated racer's car is held still, the way the game's own StopCar state brings a car to rest [C: decompile, States::StopCar::UpdateUntilDone
+ * +0x93d2c0: the local player's strong car reference (PlayerManager::GetLocalPlayer(g_ServiceProvider), Player::GetStrongCarReference), the car's
+ * dynamics interface at Car+0x4c08, its velocity read through vtable +0x288 and set through vtable +0x290, the reference released through vtable
+ * +0x18]. Not finished: the game ranks by finishing order, and the racers that went out come last. */
+#define LML_SERVICE_PROVIDER_RVA 0x34aba60u
+#define LML_GET_LOCAL_PLAYER_RVA 0x21e0c0u
+#define LML_GET_CAR_RVA 0x2da060u
+#define LML_DYNAMICS_OFF 0x4c08u
+#define LML_SET_VELOCITY_SLOT 0x290u
+#define LML_RELEASE_SLOT 0x18u
 
 typedef void (*lml_update_fn)(void *self);
 static lml_update_fn g_lml_orig;
+static const unsigned char *g_lml_img;
 static volatile LONG g_lml_laps;          /* the final lap count the server wants, 0: none */
 static volatile LONG g_lml_written;
-static volatile LONG g_lml_out;           /* this racer was eliminated: the game finishes it at once (lap count 0) */
+static volatile LONG g_lml_out;           /* this racer was eliminated: its car is held still */
+static volatile LONG g_lml_frozen_told;
+
+static void lml_freeze(void)
+{
+    void *provider = NULL, *player, *car = NULL, *dynamics = NULL;
+    float zero[4] __attribute__((aligned(16))) = {0, 0, 0, 0};
+
+    if (!g_lml_img || !read_game_memory(g_lml_img + LML_SERVICE_PROVIDER_RVA, &provider, sizeof provider) || !provider) {
+        return;
+    }
+    player = ((void *(*)(void *))(g_lml_img + LML_GET_LOCAL_PLAYER_RVA))(provider);
+    if (!player) {
+        return;
+    }
+    ((void *(*)(void *, void **))(g_lml_img + LML_GET_CAR_RVA))(player, &car);
+    if (!car) {
+        return;
+    }
+    if (read_game_memory((unsigned char *)car + LML_DYNAMICS_OFF, &dynamics, sizeof dynamics) && dynamics) {
+        void **vtable = *(void ***)dynamics;
+        ((void (*)(void *, float *))vtable[LML_SET_VELOCITY_SLOT / 8])(dynamics, zero);
+        if (InterlockedIncrement(&g_lml_frozen_told) == 1) {
+            log_begin();
+            log_raw("lms-laps: this racer is out: its car is held still\n");
+        }
+    }
+    {
+        void **vtable = *(void ***)car;
+        ((void (*)(void *))vtable[LML_RELEASE_SLOT / 8])(car);
+    }
+}
 
 static void lml_update(void *self)
 {
-    LONG laps = g_lml_out ? 0 : g_lml_laps;
-    if (g_lml_out || (laps > 0 && laps <= 100)) {
+    LONG laps = g_lml_laps;
+    if (g_lml_out) {
+        lml_freeze();
+    }
+    if (laps > 0 && laps <= 100) {
         unsigned *numlaps = (unsigned *)((unsigned char *)self + LML_NUMLAPS_OFF);
         if (*numlaps != (unsigned)laps) {
             LONG n = InterlockedIncrement(&g_lml_written);
@@ -46,6 +91,7 @@ static int patch_lms_laps(void)
     if (!img || !code_is("lms-laps", "CNumLapsEndCondition update", img, LML_UPDATE_RVA, prologue, sizeof prologue)) {
         return 0;
     }
+    g_lml_img = img;
     if (!plat_hook("lms-laps: final lap", img + LML_UPDATE_RVA, (void *)lml_update, (void **)&g_lml_orig)) {
         return 0;
     }
@@ -62,12 +108,22 @@ static int patch_lms_laps(void)
 typedef void **(*lml_text_fn)(void *self, void **out, void *a3, void *a4);
 static lml_text_fn g_lml_progress_orig, g_lml_total_orig;
 static volatile LONG g_lml_active;        /* the server runs Last Man Standing for this game */
+static void **(*g_lml_make_string)(void **out, const char *text, int length);   /* MakeDisplayString (game+0x323310), as event_options.inc uses it */
+
+/* a one-space display string: nothing to see, and not the empty (null) string, with which the control showed a time of 700:00.000 in its place */
+static void **lml_blank(void **out)
+{
+    *out = NULL;
+    if (g_lml_make_string) {
+        g_lml_make_string(out, " ", 1);
+    }
+    return out;
+}
 
 static void **lml_progress(void *self, void **out, void *a3, void *a4)
 {
     if (g_lml_active) {
-        *out = NULL;
-        return out;
+        return lml_blank(out);
     }
     return g_lml_progress_orig(self, out, a3, a4);
 }
@@ -75,8 +131,7 @@ static void **lml_progress(void *self, void **out, void *a3, void *a4)
 static void **lml_total(void *self, void **out, void *a3, void *a4)
 {
     if (g_lml_active) {
-        *out = NULL;
-        return out;
+        return lml_blank(out);
     }
     return g_lml_total_orig(self, out, a3, a4);
 }
@@ -91,6 +146,7 @@ static int patch_lms_counter(void)
         !code_is("lms-laps", "CNumLapsEndCondition total text", img, LML_TOTAL_RVA, total, sizeof total)) {
         return 0;
     }
+    g_lml_make_string = (void **(*)(void **, const char *, int))(void *)(img + 0x323310u);
     if (!plat_hook("lms-laps: lap counter text", img + LML_PROGRESS_RVA, (void *)lml_progress, (void **)&g_lml_progress_orig) ||
         !plat_hook("lms-laps: lap total text", img + LML_TOTAL_RVA, (void *)lml_total, (void **)&g_lml_total_orig)) {
         return 0;

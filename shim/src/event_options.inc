@@ -101,6 +101,9 @@ struct evo_game {
     void (*insert)(void *list, int index, void *entry);
     void **(*make_row)(void **out, void **title, int selected, void **choices, void *function);
     int (*add_row)(void *collection, void *row);
+    void (*insert_row)(void *collection, int index, void *row);
+    int (*row_count)(void *collection);
+    void (*remove_row)(void *collection, int index);
     void (*notify)(void *object, void *property);
     void *(*text_property)(void);
     void *list_vtable[5];
@@ -123,7 +126,33 @@ static const unsigned char *g_evo_img;
 static volatile LONG g_evo_added, g_evo_started, g_evo_no_rows, g_evo_wrenches;
 static void *volatile g_evo_row;   /* our row on the Event Options that is open (never used as an object: only compared and read safely) */
 static void *volatile g_evo_mode_row;   /* our Game Type row on it, NULL: none */
+static void *volatile g_evo_collection;   /* the row collection of the open screen */
+static volatile LONG g_evo_hidden;       /* Teams and Laps were taken off the open screen */
 static volatile LONG g_evo_mode_rows, g_evo_mode_started, g_evo_kinds_told;
+
+/* The page's row collection's own insert (vtable +0x40), what the game's add_row calls with the count as the index. */
+static void evo_game_insert_row(void *collection, int index, void *row)
+{
+    void **vtable = *(void ***)collection;
+    ((void (*)(void *, int, void *))vtable[0x40 / 8])(collection, index, row);
+}
+
+static int evo_game_row_count(void *collection)
+{
+    void *list = NULL;
+    int n = -1;
+    if (!read_game_memory((const unsigned char *)collection + 80, &list, sizeof list) || !list || !read_game_memory((const unsigned char *)list + 0x30, &n, sizeof n)) {
+        return -1;
+    }
+    return n;
+}
+
+/* ObservableCollection<OnlineEventOptionsItem>::RemoveItemAt, vtable slot 12 (game+0xd90420) */
+static void evo_game_remove_row(void *collection, int index)
+{
+    void **vtable = *(void ***)collection;
+    ((void (*)(void *, int))vtable[0x60 / 8])(collection, index);
+}
 
 static void evo_release(void *object)
 {
@@ -201,7 +230,7 @@ static void *evo_choices(const char *const *texts, int n)
 
 /* Adds one row with two choices (the first is the default) to the page's rows, made as the game's builder makes its own. -> the row (only for
  * comparing: the collection holds it), NULL when none was added. */
-static void *evo_add_choice_row(void *collection, const char *title_text, const char *const *choices, int n, void (*on_start)(void *, int))
+static void *evo_add_choice_row(void *collection, const char *title_text, const char *const *choices, int n, void (*on_start)(void *, int), int top)
 {
     void *list, *name = NULL, *title = NULL, *row = NULL;
     struct evo_fn fn;
@@ -218,7 +247,11 @@ static void *evo_add_choice_row(void *collection, const char *title_text, const 
     fn.impl = &fn;
     g_evo.make_row(&row, &title, 0, &list, &fn);   /* takes the function out of `fn` */
     if (row) {
-        g_evo.add_row(collection, row);
+        if (top) {
+            g_evo.insert_row(collection, 0, row);       /* the game's own add is an insert at the end: Collection vtable +0x40 (collection, index, row) */
+        } else {
+            g_evo.add_row(collection, row);
+        }
     }
     evo_release(row);
     evo_release(title);
@@ -262,9 +295,11 @@ static int evo_add_row(void *page)
         }
         return 0;
     }
+    g_evo_collection = collection;
+    InterlockedExchange(&g_evo_hidden, 0);
     g_evo_mode_row = NULL;
     if (evo_is_circuit(page, &kind)) {
-        g_evo_mode_row = evo_add_choice_row(collection, "Game Type", modes, 2, evo_on_mode_start);
+        g_evo_mode_row = evo_add_choice_row(collection, "Game Type", modes, 2, evo_on_mode_start, 1);
         if (g_evo_mode_row) {
             LONG n = InterlockedIncrement(&g_evo_mode_rows);
             if (n <= 20 || n % 100 == 0) {
@@ -280,7 +315,7 @@ static int evo_add_row(void *page)
         log_dec((unsigned long)(kind < 0 ? 0xffffffffu : (unsigned)kind));
         log_raw(kind < 0 ? ", not readable)\n" : ")\n");
     }
-    row = evo_add_choice_row(collection, "Modded cars", modded, 2, evo_on_start);
+    row = evo_add_choice_row(collection, "Modded cars", modded, 2, evo_on_start, 0);
     g_evo_row = row;
     return row != NULL;
 }
@@ -308,6 +343,29 @@ static void *evo_builder_hook(void *page, void *b, void *c, void *d)
 typedef void *(*evo_selected_fn)(void *property, void *row, void *value);
 static evo_selected_fn g_evo_selected_orig;
 
+/* Last Man Standing picked: Teams (index 2) and Laps (index 6) mean nothing in it, the server sets both, so they go off the screen. Only on the screen
+ * as the builder and ours make it (Game Type, Car Class, Teams, Weather, Time of Day, Collisions, Laps, Modded cars: 8 rows), anything else is left as it is.
+ * The rows stay off until the screen is opened again. */
+static void evo_hide_rows(void)
+{
+    void *collection = g_evo_collection;
+    int n;
+    if (!collection || InterlockedCompareExchange(&g_evo_hidden, 1, 0)) {
+        return;
+    }
+    n = g_evo.row_count(collection);
+    log_begin();
+    if (n != 8) {
+        log_raw("eventopts: Last Man Standing picked, but the screen has ");
+        log_dec((unsigned long)(n < 0 ? 0 : n));
+        log_raw(" rows, not the 8 it is expected to have: Teams and Laps stay\n");
+        return;
+    }
+    g_evo.remove_row(collection, 6);
+    g_evo.remove_row(collection, 2);
+    log_raw("eventopts: Last Man Standing picked: the Laps and Teams rows are off the screen\n");
+}
+
 static void *evo_selected_hook(void *property, void *row, void *value)
 {
     void *ret = g_evo_selected_orig(property, row, value), *impl = NULL, *fn = NULL;
@@ -318,6 +376,9 @@ static void *evo_selected_hook(void *property, void *row, void *value)
             evo_row_set(index);
         } else if (row == g_evo_mode_row && fn == (void *)evo_on_mode_start) {
             evo_mode_set(index);
+            if (index == 1) {
+                evo_hide_rows();
+            }
         }
     }
     return ret;
@@ -478,6 +539,9 @@ static int patch_event_options(void)
     g_evo.insert = (void (*)(void *, int, void *))(void *)(img + EVO_INSERT_RVA);
     g_evo.make_row = (void **(*)(void **, void **, int, void **, void *))(void *)(img + EVO_MAKE_ROW_RVA);
     g_evo.add_row = (int (*)(void *, void *))(void *)(img + EVO_ADD_ROW_RVA);
+    g_evo.insert_row = evo_game_insert_row;
+    g_evo.row_count = evo_game_row_count;
+    g_evo.remove_row = evo_game_remove_row;
     for (i = 0; i < 5; i++) {
         g_evo.list_vtable[i] = img + g_evo_list_vtable_rva[i];
     }
