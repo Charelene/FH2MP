@@ -144,6 +144,8 @@ static int fake_add_row(void *collection, void *row)
 }
 
 static int evo_in_session(const unsigned char *img) { (void)img; return g_in_session; }
+static int g_lmp_shown_test;
+static void lmp_show(const lmp_t *t) { (void)t; g_lmp_shown_test++; }
 
 /* the game's setter of a row's SelectedIndex: the int is at +0x28 of the boxed value */
 static void *fake_selected(void *property, void *row, void *value)
@@ -428,6 +430,98 @@ int main(int argc, char **argv)
         drop_rows();
         memset(page + EVO_PAGE_EVENT, 0, sizeof weak);
         CHECK(g_live_objects == 0 && g_live_strings == 0);
+    }
+
+    /* a Last Man Standing pop-up (type 3): parsed only when it is this player's, signed, and recent; each id shown once */
+    {
+        unsigned char key[32], epoch[16], pkt[LMP_SIZE];
+        unsigned i;
+        lmp_t t;
+        for (i = 0; i < 32; i++) key[i] = (unsigned char)i;
+        for (i = 0; i < 16; i++) epoch[i] = (unsigned char)(16 + i);
+        memset(pkt, 0, sizeof pkt);
+        for (i = 0; i < 19; i++) pkt[i] = eo_header[i];
+        pkt[9] = (unsigned char)(LMP_SIZE & 255); pkt[10] = (unsigned char)(LMP_SIZE >> 8); pkt[19] = 3;
+        light_put64(pkt + 20, 0x9000123456789ull); light_put64(pkt + 28, 7);
+        for (i = 0; i < 16; i++) pkt[36 + i] = epoch[i];
+        pkt[52] = 5; pkt[56] = 2; pkt[57] = 0; pkt[58] = 10; pkt[59] = 10;
+        memcpy(pkt + 60, "Eliminated", 10); memcpy(pkt + 88, "Fox is out", 10);
+        hmac_sha256(key, 32, pkt, LMP_BASE, pkt + LMP_BASE);
+        CHECK(lmp_parse(pkt, LMP_SIZE, key, 0x9000123456789ull, 9, epoch, &t) && t.id == 5 && t.kind == 2 && !strcmp(t.title, "Eliminated") && !strcmp(t.sub, "Fox is out"));
+        CHECK(!lmp_parse(pkt, LMP_SIZE, key, 0x9000123456788ull, 9, epoch, &t));       /* another player's */
+        CHECK(!lmp_parse(pkt, LMP_SIZE, key, 0x9000123456789ull, 6, epoch, &t));       /* a sequence number never asked */
+        CHECK(!lmp_parse(pkt, LMP_SIZE, key, 0x9000123456789ull, 100, epoch, &t));     /* too old */
+        pkt[60] ^= 1;
+        CHECK(!lmp_parse(pkt, LMP_SIZE, key, 0x9000123456789ull, 9, epoch, &t));       /* changed on the way */
+        pkt[60] ^= 1;
+        pkt[19] = 2;
+        CHECK(!lmp_parse(pkt, LMP_SIZE, key, 0x9000123456789ull, 9, epoch, &t));       /* not a pop-up */
+        pkt[19] = 3;
+        g_lmp_shown_test = 0;
+        lmp_on(&t);
+        lmp_on(&t);                                                                    /* the server repeats it: shown once */
+        CHECK(g_lmp_shown_test == 1);
+        t.id = 6;
+        lmp_on(&t);
+        CHECK(g_lmp_shown_test == 2);
+    }
+
+    /* the state datagram (type 4): the same length as a reply, parsed only when it is this player's, signed and recent */
+    {
+        unsigned char key[32], epoch[16], pkt[EO_REQUEST];
+        unsigned i;
+        lms_state_t s;
+        for (i = 0; i < 32; i++) key[i] = (unsigned char)i;
+        for (i = 0; i < 16; i++) epoch[i] = (unsigned char)(16 + i);
+        memset(pkt, 0, sizeof pkt);
+        for (i = 0; i < 19; i++) pkt[i] = eo_header[i];
+        pkt[9] = EO_REQUEST; pkt[19] = 4;
+        light_put64(pkt + 20, 0x9000123456789ull); light_put64(pkt + 28, 7);
+        for (i = 0; i < 16; i++) pkt[36 + i] = epoch[i];
+        pkt[52] = 2; pkt[53] = 2; pkt[54] = 4; pkt[55] = 4; pkt[56] = 0x2c; pkt[57] = 0x01;   /* cycle, last, 4th of 4, 30.0 s */
+        hmac_sha256(key, 32, pkt, EO_BASE, pkt + EO_BASE);
+        CHECK(lms_state_parse(pkt, EO_REQUEST, key, 0x9000123456789ull, 9, epoch, &s) && s.phase == 2 && s.flags == 2 && s.place == 4 && s.in == 4 && s.tenths == 300);
+        CHECK(!lms_state_parse(pkt, EO_REQUEST, key, 0x9000123456788ull, 9, epoch, &s));      /* another player's */
+        CHECK(!lms_state_parse(pkt, EO_REQUEST, key, 0x9000123456789ull, 100, epoch, &s));    /* too old */
+        pkt[54] ^= 1;
+        CHECK(!lms_state_parse(pkt, EO_REQUEST, key, 0x9000123456789ull, 9, epoch, &s));      /* changed on the way */
+        pkt[54] ^= 1;
+        pkt[19] = 2;
+        CHECK(!lms_state_parse(pkt, EO_REQUEST, key, 0x9000123456789ull, 9, epoch, &s));      /* a reply is not a state */
+        pkt[19] = 4;
+        {
+            unsigned char flags = 0;
+            CHECK(!eo_response(pkt, EO_REQUEST, key, 0x9000123456789ull, 9, 0, epoch, &flags));   /* and a state is not a reply */
+        }
+    }
+
+    /* what the HUD says in each phase */
+    {
+        lmh_view_t v;
+        lms_state_t warm = {1, 0, 3, 5, 0}, cycle = {2, 0, 2, 5, 300}, last = {2, 2, 5, 5, 85}, out = {2, 1, 5, 4, 120}, duel = {3, 0, 1, 2, 0}, over = {4, 0, 1, 2, 0};
+        lmh_view(&warm, 0, &v);
+        CHECK(v.shown && !v.alert && !strcmp(v.t0, "WARMUP LAP") && !v.t1[0] && !strcmp(v.chip, "POS 3/5") && !v.ring);
+        lmh_view(&cycle, 0, &v);
+        CHECK(v.shown && !v.alert && !strcmp(v.t0, "0:30") && !strcmp(v.t1, "NEXT ELIMINATION") && !strcmp(v.chip, "POS 2/5") && !v.ring);
+        lmh_view(&cycle, 1200, &v);                                            /* the countdown runs on from when the state came */
+        CHECK(!strcmp(v.t0, "0:29"));
+        lmh_view(&last, 0, &v);                                                /* last place, 8.5 s left: red, the ring is up */
+        CHECK(v.alert && !strcmp(v.t0, "0:09") && !strcmp(v.t1, "FLOOR IT!") && v.ring == 9 && !strcmp(v.chip, "POS 5/5"));
+        last.tenths = 20; lmh_view(&last, 2000, &v);                                /* nothing left: no ring at 0 */
+        CHECK(v.alert && !strcmp(v.t0, "0:00") && !v.ring);
+        last.tenths = 250;
+        lmh_view(&last, 0, &v);                                                /* last but with 25 s to go: red card, no ring yet */
+        CHECK(v.alert && v.ring == 0 && !strcmp(v.t0, "0:25"));
+        lmh_view(&out, 0, &v);
+        CHECK(v.alert && !strcmp(v.t0, "ELIMINATED") && !strcmp(v.t1, "STILL RACING: 4") && !strcmp(v.chip, "OUT") && !v.ring);
+        lmh_view(&duel, 0, &v);
+        CHECK(!v.alert && !strcmp(v.t0, "FINAL DUEL") && !strcmp(v.chip, "POS 1/2"));
+        lmh_view(&over, 0, &v);
+        CHECK(!strcmp(v.t0, "RACE OVER"));
+        lmh_view(&cycle, LMH_SILENT_MS + 1, &v);                               /* silence: nothing shown */
+        CHECK(!v.shown);
+        lmh_view(NULL, 0, &v);
+        CHECK(!v.shown);
     }
 
     printf(failed ? "event options: %d check(s) FAILED\n" : "event options: all checks passed\n", failed);

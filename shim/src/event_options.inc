@@ -357,6 +357,48 @@ static int evo_in_session(const unsigned char *img)
     return ppi_in_session(img);
 }
 
+/* A Last Man Standing pop-up on the game's own HUD notification (FH2 Mod Platform show_toast, API 10): a picture, a title and a line, bottom centre over the
+ * driving view. The kind picks the key (a newer one of the same kind replaces a waiting one) and the sound. Nothing is shown when the platform is older or
+ * the player turned mod pop-ups off (the call returns 0 and the platform logs why). */
+static void lmp_show(const lmp_t *t)
+{
+    static const char *const keys[4] = {"lms_info", "lms_warn", "lms_out", "lms_win"};
+    FH2Toast toast;
+    int shown;
+
+    if (lmh_feed(t)) {                  /* the HUD layer's feed (lms_hud.inc) when there is one */
+        log_begin();
+        log_raw("eventopts: Last Man Standing pop-up #");
+        log_dec((unsigned long)t->id);
+        log_raw(" on the HUD feed: ");
+        log_raw(t->title);
+        log_raw(" / ");
+        log_raw(t->sub);
+        log_raw("\n");
+        return;
+    }
+    if (!g_api || g_api->api_version < 10 || !g_api->show_toast) {
+        return;
+    }
+    memset(&toast, 0, sizeof toast);
+    toast.size = sizeof toast;
+    toast.key = keys[t->kind & 3];
+    toast.title = t->title;
+    toast.subtitle = t->sub[0] ? t->sub : NULL;
+    toast.icon = t->icon;
+    toast.sound = t->kind == 0 ? 0 : (t->kind == 2 ? FH2_SOUND_ERROR : FH2_SOUND_NOTIFY);
+    toast.expire_s = 8;
+    shown = g_api->show_toast(g_mod, &toast);
+    log_begin();
+    log_raw("eventopts: Last Man Standing pop-up #");
+    log_dec((unsigned long)t->id);
+    log_raw(shown ? " queued: " : " not shown (the platform refused it): ");
+    log_raw(t->title);
+    log_raw(" / ");
+    log_raw(t->sub);
+    log_raw("\n");
+}
+
 /* The early notice and the toast's wrench: each needs its own code to be as expected; without it only that part is off. */
 static void patch_event_options_invite(unsigned char *img)
 {

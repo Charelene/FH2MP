@@ -14,6 +14,10 @@
  * server address, ticket epoch and generation are theirs). The network thread never touches the game. FH2MP_NO_EVENTOPTS=1 turns the row and
  * this off. */
 #include "eventopts_wire.h"
+#include "lms_hud_view.h"
+#ifndef EVO_TEST
+#include "lms_hud.inc"           /* Last Man Standing's HUD on the platform's layer; the worker below feeds it */
+#endif
 
 #define EVO_POLL_MS 400u         /* a poll while there is nothing to say */
 #define EVO_BUSY_MS 150u         /* while the row's setting is being said */
@@ -144,6 +148,28 @@ static void evo_expire(ULONGLONG now)
     }
 }
 
+/* ---- Last Man Standing pop-ups (native/internal/game/lmtoast.go) ----
+ * The server repeats each one for a few seconds on its replies; each id is shown once. The ring holds the newest ids seen. lmp_show shows one (the
+ * platform's pop-up in the game, a fake in the test); the worker calls this from the network thread, which the platform allows. */
+#define LMP_RING 16
+static unsigned g_lmp_ids[LMP_RING];
+static unsigned g_lmp_next;
+static volatile LONG g_lmp_shown;
+static void lmp_show(const lmp_t *t);
+
+static void lmp_on(const lmp_t *t)
+{
+    unsigned i;
+    for (i = 0; i < LMP_RING; i++) {
+        if (g_lmp_ids[i] == t->id) {
+            return;
+        }
+    }
+    g_lmp_ids[g_lmp_next++ % LMP_RING] = t->id;
+    InterlockedIncrement(&g_lmp_shown);
+    lmp_show(t);
+}
+
 #ifndef EVO_TEST
 static DWORD WINAPI evo_worker(void *unused)
 {
@@ -167,9 +193,10 @@ static DWORD WINAPI evo_worker(void *unused)
         return 0;
     }
     for(;;) {
-        unsigned char address[28],epoch[16],packet[EO_REQUEST],choice,mode;
+        unsigned char address[28],epoch[16],packet[LMP_SIZE],choice,mode;
         int length, i, n, drained; ULONGLONG predicted,current_generation,now=EVO_NOW();
         evo_expire(now);
+        lmh_tick(now);
         if(!g_light_enabled) {Sleep(1000);continue;}
         AcquireSRWLockShared(&g_light_lock);
         length=g_light.address_len; predicted=g_light.prediction_at; current_generation=g_light.generation;
@@ -178,7 +205,7 @@ static DWORD WINAPI evo_worker(void *unused)
         ReleaseSRWLockShared(&g_light_lock);
         if(generation!=current_generation) {   /* a new game connection: start over */
             if(s!=INVALID_SOCKET) close_socket(s);
-            s=INVALID_SOCKET; received=0; generation=current_generation; polls=0; rejected=0; silent_told=0;
+            s=INVALID_SOCKET; received=0; generation=current_generation; polls=0; rejected=0; silent_told=0; memset(g_lmp_ids,0,sizeof g_lmp_ids); g_lmp_next=0;
         }
         if(!length || !predicted || now-predicted>1000 || !g_ticket_ready || !g_r_wsasendto) {Sleep(100);continue;}
         if(s==INVALID_SOCKET) {
@@ -196,6 +223,18 @@ static DWORD WINAPI evo_worker(void *unused)
         }
         for(drained=0;drained<32 && (n=receive(s,(char *)packet,sizeof packet,0,NULL,NULL))>0;drained++) {
             unsigned char flags=0;
+            if((unsigned)n==LMP_SIZE) {   /* a Last Man Standing pop-up */
+                lmp_t toast;
+                if(!lmp_parse(packet,(unsigned)n,g_ticket_key,g_xuid,seq,epoch,&toast)) {rejected++;continue;}
+                lmp_on(&toast);
+                continue;
+            }
+            if((unsigned)n==EO_REQUEST && packet[19]==4) {   /* its state: the same length as a reply, told apart by the type */
+                lms_state_t state;
+                if(!lms_state_parse(packet,(unsigned)n,g_ticket_key,g_xuid,seq,epoch,&state)) {rejected++;continue;}
+                lmh_on_state(&state,now);
+                continue;
+            }
             if(!eo_response(packet,(unsigned)n,g_ticket_key,g_xuid,seq,received,epoch,&flags)) {rejected++;continue;}
             if(!received) {
                 log_begin();log_raw("eventopts: the server answers (after ");log_dec((unsigned long)polls);

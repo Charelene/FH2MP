@@ -6634,6 +6634,10 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi *api)
         return 1;
     }
     g_api = api;
+    if (api->api_version >= 10 && api->ui_uses) {
+        api->ui_uses(g_mod, FH2_UI_USES_TOASTS);    /* Last Man Standing pop-ups (event_options.inc): the platform hooks the game's notification only for a mod that says so, here */
+    }
+    lmh_init();                              /* Last Man Standing's HUD layer: only fh2mod_init may add one (lms_hud.inc) */
     if (lstrlenW(api->azimuth_dir) >= MAX_PATH - 32) {
         api->log(g_mod, "the Azimuth folder path is too long for FH2MP's files; FH2MP does nothing");
         return 1;

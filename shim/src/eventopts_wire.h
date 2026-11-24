@@ -45,4 +45,53 @@ static int eo_response(const unsigned char *data, unsigned n, const unsigned cha
     *flags=data[52];
     return 1;
 }
+/* A pop-up (type 3, native/internal/game/lmtoast.go): the server's second datagram after a reply while the world runs Last Man Standing. id u32 @52, kind u8 @56
+ * (0 info, 1 warning, 2 out, 3 winner), icon u8 @57, title length @58, subtitle length @59, title 28 bytes @60, subtitle 45 bytes @88, signature at 136. The server
+ * repeats a pop-up for a few seconds; the caller shows each id once. */
+#define LMP_BASE 136u
+#define LMP_SIZE (LMP_BASE + EO_MAC)
+#define LMP_TITLE 28u
+#define LMP_SUB 45u
+typedef struct { unsigned id; unsigned char kind, icon; char title[LMP_TITLE + 1]; char sub[LMP_SUB + 1]; } lmp_t;
+static int lmp_parse(const unsigned char *data, unsigned n, const unsigned char key[32], unsigned long long xuid, unsigned long long sent,
+                          const unsigned char epoch[16], lmp_t *out)
+{
+    unsigned char mac[32]; unsigned long long seq; unsigned tl, sl, i;
+    if(n!=LMP_SIZE || !light_equal(data,eo_header,9) || !light_equal(data+11,eo_header+11,8) || (unsigned)(data[9] | data[10]<<8)!=n ||
+       data[19]!=3 || light_u64(data+20)!=xuid || !light_equal(data+36,epoch,16)) return 0;
+    seq=light_u64(data+28);
+    if(seq>sent || sent-seq>40) return 0;
+    tl=data[58]; sl=data[59];
+    if(tl==0 || tl>LMP_TITLE || sl>LMP_SUB || data[56]>3 || data[57]>9) return 0;
+    hmac_sha256(key,32,data,LMP_BASE,mac);
+    if(!light_equal(mac,data+LMP_BASE,EO_MAC)) return 0;
+    out->id=(unsigned)data[52] | (unsigned)data[53]<<8 | (unsigned)data[54]<<16 | (unsigned)data[55]<<24;
+    out->kind=data[56]; out->icon=data[57];
+    for(i=0;i<tl;i++) out->title[i]=(char)data[60+i];
+    out->title[tl]=0;
+    for(i=0;i<sl;i++) out->sub[i]=(char)data[88+i];
+    out->sub[sl]=0;
+    return 1;
+}
+/* The state (type 4, native/internal/game/lmtoast.go): the same 90 bytes as a reply, sent after each reply while the world runs Last Man Standing.
+ * phase u8 @52 (1 warmup lap, 2 elimination cycle, 3 final of two, 4 over), flags u8 @53 (bit 0 this player is out, bit 1 this player is last and
+ * about to be), place u8 @54 (this player's place among the racers still in, or the finishing place of one that is out), in u8 @55 (racers
+ * still in), tenths u16 @56 (tenths of a second to the next elimination, 0 outside the cycle), signature at 58. A reply and a state are the same
+ * length: the type byte tells them apart. */
+typedef struct { unsigned char phase, flags, place, in; unsigned tenths; } lms_state_t;
+static int lms_state_parse(const unsigned char *data, unsigned n, const unsigned char key[32], unsigned long long xuid, unsigned long long sent,
+                           const unsigned char epoch[16], lms_state_t *out)
+{
+    unsigned char mac[32]; unsigned long long seq;
+    if(n!=EO_REQUEST || !light_equal(data,eo_header,9) || !light_equal(data+11,eo_header+11,8) || (unsigned)(data[9] | data[10]<<8)!=n ||
+       data[19]!=4 || light_u64(data+20)!=xuid || !light_equal(data+36,epoch,16)) return 0;
+    seq=light_u64(data+28);
+    if(seq>sent || sent-seq>40) return 0;
+    out->tenths=(unsigned)data[56] | (unsigned)data[57]<<8;
+    if(data[52]<1 || data[52]>4 || data[53]>3 || out->tenths>3000) return 0;
+    hmac_sha256(key,32,data,EO_BASE,mac);
+    if(!light_equal(mac,data+EO_BASE,EO_MAC)) return 0;
+    out->phase=data[52]; out->flags=data[53]; out->place=data[54]; out->in=data[55];
+    return 1;
+}
 #endif
