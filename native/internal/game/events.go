@@ -980,6 +980,10 @@ func (w *World) StartEventWith(leader *Peer, chosen []*Peer) {
 				w.FreeRoamEndCondition = int64(*et)
 			}
 			w.applyMode()
+			if w.LastMan {
+				// the leader's game owns the options object and keeps its own laps end condition: take the ownership back so its copy takes the server's
+				w.ReleaseOptions(leader, "Last Man Standing: the server sets the end condition")
+			}
 			for _, q := range w.Peers.Values() {
 				if q.Connected {
 					w.SendGameOptions(q, nil)

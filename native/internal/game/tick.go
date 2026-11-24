@@ -317,6 +317,7 @@ func (w *World) Tick() {
 	if w.Leader != nil && !w.Private && w.Event == nil && w.PendingRace == nil && now-w.LeaderSince > LeaderSetupSeconds {
 		former := w.Leader
 		w.SetLeader(nil, "setup abandoned")
+		w.LastMan = false // the abandoned event's game type goes with it (lastman.go)
 		w.ReleaseOptions(former, "setup abandoned")
 	}
 	carMeetHere := w.Carmeet

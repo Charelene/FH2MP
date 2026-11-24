@@ -244,3 +244,26 @@ func TestEventoptsGameType(t *testing.T) {
 		t.Fatalf("a request without a game type forgot the pick: mode %d", lead.Eventopts.Mode)
 	}
 }
+
+// The leader's game writes its own laps end condition back at every correction; in a running Last Man Standing event those writes are not
+// answered (answering each was a loop: 6,700 writes in two minutes on dev), and the stored options keep end condition 3.
+func TestLastManIgnoresTheLeadersOptionWrites(t *testing.T) {
+	r := newLoadRig(t, 2)
+	w, leader := r.w, r.peers[0]
+	lastManOptions(t, w)
+	w.LastMan = true
+	w.applyMode()
+	w.GameOptionsOwner = leader
+	before := w.GameOptions
+	size, payload, err := gameopts.EncodeFields(map[int]gameopts.Field{gameopts.EndConditionID: {Width: 3, Value: bits.FromUint64(1)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := len(leader.Outbox)
+	if !w.handleGameOptions(leader, leader.Addr, 8, 6, 0, 1, size, payload) {
+		t.Fatal("the write was not consumed")
+	}
+	if w.GameOptions != before || endType(t, w.GameOptions) != gameopts.EndConditionElimination || len(leader.Outbox) != sent {
+		t.Fatalf("the write changed the options (type %d) or was answered (%d messages)", endType(t, w.GameOptions), len(leader.Outbox)-sent)
+	}
+}

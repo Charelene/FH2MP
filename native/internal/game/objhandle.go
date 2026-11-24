@@ -241,6 +241,12 @@ func (w *World) handleGameOptions(peer *Peer, addr Addr, mtype, router, oid, seq
 	} else {
 		writer = w.GameOptionsOwner
 	}
+	if !w.Roadtrip && w.LastMan && w.Event != nil && !w.Event.Over {
+		// The options of a running Last Man Standing event are the server's (end condition 3). The leader's game writes its own laps end condition
+		// back at every correction, and answering each write with a correction is a loop (6,700 writes in 2 minutes on dev, 2026-11-24).
+		w.LogEvery([2]any{"lastman-gopts", addr}, 30.0, fmt.Sprintf("%d GameOptions write ignored (%d bits, owner %d): the options of a Last Man Standing event are fixed", addr.Port, size, peer.Owner), diag.Info)
+		return true
+	}
 	if writer != nil && writer != peer {
 		if !w.Roadtrip {
 			base := peer.GoptsView

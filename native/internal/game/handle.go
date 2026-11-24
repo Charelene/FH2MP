@@ -787,10 +787,12 @@ loop:
 				continue
 			}
 			if w.Leader == peer && w.Event == nil && w.Private {
+				w.LastMan = false // the cancelled event's game type goes with it (lastman.go)
 				w.ReleaseOptions(peer, "the leader cancelled the event setup")
 				w.Logf("%d DropLeadership (owner %d): the event options are taken back; a private game's leader stays its leader", addr.Port, peer.Owner)
 			} else if w.Leader == peer && w.Event == nil {
 				w.SetLeader(nil, "dropped leadership")
+				w.LastMan = false // the cancelled event's game type goes with it (lastman.go)
 				w.ReleaseOptions(peer, "dropped leadership")
 			} else {
 				why := "it is not the leader"
