@@ -93,6 +93,10 @@ func (w *World) modeOptions(size int, payload bits.Int) (int, bits.Int, error) {
 	if err != nil {
 		return 0, nil, err
 	}
+	bigger, hasBigger, err := gameopts.Var(size, payload, gameopts.ScoringBiggerIsBetterID)
+	if err != nil {
+		return 0, nil, err
+	}
 	if w.LastMan {
 		if et == nil || *et != gameopts.EndConditionElimination {
 			if size, payload, err = gameopts.ForceEndCondition(size, payload, gameopts.EndConditionElimination); err != nil {
@@ -101,7 +105,14 @@ func (w *World) modeOptions(size int, payload bits.Int) (int, bits.Int, error) {
 		}
 		// the game's own Elimination preset (GameTypePreset 9) goes with it, which is what the HUD's Elimination banners may key on [G]
 		if lastManPreset && (!hasPreset || preset != gameopts.GameTypePresetElimination) {
-			return gameopts.ForceGameTypePreset(size, payload, gameopts.GameTypePresetElimination)
+			if size, payload, err = gameopts.ForceGameTypePreset(size, payload, gameopts.GameTypePresetElimination); err != nil {
+				return 0, nil, err
+			}
+		}
+		// The game's Elimination ranks the cars the wrong way round on dev (the two leaders were the ones eliminated, 2026-11-24): the scoring
+		// direction is turned the other way [G: which variable; FH2MP_LMS_BIGGER=0 leaves it alone].
+		if lastManBigger && (!hasBigger || bigger != 1) {
+			return gameopts.SetVar(size, payload, gameopts.ScoringBiggerIsBetterID, 1)
 		}
 		return size, payload, nil
 	}
@@ -111,7 +122,12 @@ func (w *World) modeOptions(size int, payload bits.Int) (int, bits.Int, error) {
 		}
 	}
 	if hasPreset && preset == gameopts.GameTypePresetElimination {
-		return gameopts.ForceGameTypePreset(size, payload, 0)
+		if size, payload, err = gameopts.ForceGameTypePreset(size, payload, 0); err != nil {
+			return 0, nil, err
+		}
+	}
+	if hasBigger && bigger == 1 {
+		return gameopts.SetVar(size, payload, gameopts.ScoringBiggerIsBetterID, 0)
 	}
 	return size, payload, nil
 }
@@ -225,3 +241,6 @@ func (w *World) lastManTick(now float64) {
 
 // lastManPreset writes GameTypePreset 9 (the game's Elimination preset) beside end condition 3; FH2MP_LMS_PRESET=0 leaves it out.
 var lastManPreset = envStr("FH2MP_LMS_PRESET", "1") != "0"
+
+// lastManBigger turns the scoring direction (ScoringOptions BiggerIsBetter) the other way in a Last Man Standing event; FH2MP_LMS_BIGGER=0 leaves it out.
+var lastManBigger = envStr("FH2MP_LMS_BIGGER", "1") != "0"

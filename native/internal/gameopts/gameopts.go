@@ -522,3 +522,34 @@ func ForceGameTypePreset(size int, payload bits.Int, preset uint64) (int, bits.I
 	}
 	return writeField(size, payload, 0, GameTypePresetID, 8, preset, present)
 }
+
+// ScoringBiggerIsBetterID is the ScoringOptions variable the game's Elimination preset sets to 0 beside Type TimeBased (GameOptionPresets.xml). The id
+// is inferred from the widths that follow EndConditionOptions (424 Type u4, 425 u1, 426 u1, 427 u1, then NumTeams 428) and the order of the preset's
+// attributes, not read from a write [G].
+const ScoringBiggerIsBetterID = 425
+
+// Var is the value of one variable; ok=false when the options do not carry it.
+func Var(size int, payload bits.Int, id int) (uint64, bool, error) {
+	f, err := Fields(size, payload)
+	if err != nil {
+		return 0, false, err
+	}
+	v, ok := f[id]
+	if !ok {
+		return 0, false, nil
+	}
+	return v.Value.Uint64(), true, nil
+}
+
+// SetVar writes one variable (inserting it in id order when absent) and leaves every other variable as it is.
+func SetVar(size int, payload bits.Int, id int, value uint64) (int, bits.Int, error) {
+	if id < 0 || id >= len(optionWidths) || optionWidths[id] < 0 {
+		return 0, nil, bad("not a plain GameOptions variable")
+	}
+	f, err := Fields(size, payload)
+	if err != nil {
+		return 0, nil, err
+	}
+	f[id] = Field{Width: optionWidths[id], Value: bits.FromUint64(value)}
+	return EncodeFields(f)
+}
