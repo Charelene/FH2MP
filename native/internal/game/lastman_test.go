@@ -325,24 +325,6 @@ func TestLastManKeepsTheEliminatedInTheEvent(t *testing.T) {
 	}
 }
 
-// The racer in last place is warned lastManWarnSeconds before its cycle ends.
-func TestLastManWarnsTheRacerInLastPlace(t *testing.T) {
-	r, w, ev := lmRace(t, 3)
-	lmReport(ev, r.peers[0], 1, 1.2)
-	lmReport(ev, r.peers[1], 0, 0.8)
-	lmReport(ev, r.peers[2], 0, 0.3)
-	t0 := r.clk.t
-	w.CheckRaceEnd(t0 + 5)
-	w.CheckRaceEnd(t0 + 5 + lastManCycleSeconds - lastManWarnSeconds - 1)
-	if ev.LastMan.Warned {
-		t.Fatal("warned too early")
-	}
-	w.CheckRaceEnd(t0 + 5 + lastManCycleSeconds - lastManWarnSeconds)
-	if !ev.LastMan.Warned {
-		t.Fatal("the racer in last place was not warned")
-	}
-}
-
 // A place among the racers still in, 1 = leading.
 func TestLastManPlace(t *testing.T) {
 	r, w, ev := lmRace(t, 3)
@@ -366,7 +348,8 @@ func lmToasts(p *Peer) []string {
 	return out
 }
 
-// The pop-ups: the warmup lap, the first lap, the warning to the last racer, the elimination to all, the final and the winner.
+// The pop-ups are facts only: who is out (to the others, not to the one that is out) and who wins. Nothing explains the mode; the warning to the
+// last placed racer is the state datagram's flag (TestLastManState).
 func TestLastManPopUps(t *testing.T) {
 	r, w, ev := lmRace(t, 3)
 	a, b, c := r.peers[0], r.peers[1], r.peers[2]
@@ -375,26 +358,19 @@ func TestLastManPopUps(t *testing.T) {
 	lmReport(ev, c, 0, 0.7)
 	t0 := r.clk.t
 	w.CheckRaceEnd(t0 + 1)
-	if got := lmToasts(a); len(got) != 1 || got[0] != "Warmup lap / Nobody goes out yet" {
-		t.Fatalf("the warmup pop-up: %v", got)
-	}
 	lmReport(ev, a, 1, 1.1)
 	w.CheckRaceEnd(t0 + 60)
-	if got := lmToasts(b); len(got) != 2 || got[1] != "Warmup lap done / Last place out every 30 s" {
-		t.Fatalf("the first lap pop-up: %v", got)
-	}
-	w.CheckRaceEnd(t0 + 60 + lastManCycleSeconds - lastManWarnSeconds)
-	if got := lmToasts(c); len(got) != 3 || got[2] != "About to be eliminated / Floor it! 10 s" {
-		t.Fatalf("the warning to the last racer: %v", got)
-	}
-	if got := lmToasts(a); len(got) != 2 {
-		t.Fatalf("a racer that is not last was warned: %v", got)
+	w.CheckRaceEnd(t0 + 60 + lastManCycleSeconds - 1)
+	for _, p := range []*Peer{a, b, c} {
+		if got := lmToasts(p); len(got) != 0 {
+			t.Fatalf("pop-ups before anyone is out: %v", got)
+		}
 	}
 	w.CheckRaceEnd(t0 + 60 + lastManCycleSeconds)
-	if got := lmToasts(c); got[len(got)-1] != "Eliminated / You are out. Keep driving" {
-		t.Fatalf("the eliminated racer's pop-up: %v", got)
+	if got := lmToasts(c); len(got) != 0 {
+		t.Fatalf("the eliminated racer got a pop-up: %v", got)
 	}
-	if got := lmToasts(a); got[len(got)-2] != "Eliminated / Player 3 is out" {
+	if got := lmToasts(a); len(got) != 1 || got[0] != "Player 3 / is out" {
 		t.Fatalf("the others' pop-up: %v", got)
 	}
 	long := lmClip("Ünïcode name that is longer than forty-five bytes for sure!!", lmToastSubMax)
