@@ -17,13 +17,13 @@
 
 /* The canvas, 1920 x 1080. Only what the platform's check lets through (docs/hud-layer-preview.md: Grid, StackPanel, local:FZTextBlock, the game's
  * own styles). No background: no element of it takes a fill. */
-/* the countdown of the racer in last place, where the game puts its own (a big number, its label under it), B0 */
+/* the countdown of the racer in last place, where the game puts its own (a big number, its label under it), B0; red, because it is the warning */
 #define LMH_COUNTDOWN \
     "<Grid HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,250,0,0\" Width=\"700\" Height=\"150\" " \
     "Visibility=\"{Binding B0, Converter={StaticResource A_FZBooleanToVisibilityConverter}}\">" \
-    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudLarge}\" Text=\"{Binding T0}\" " \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudLarge}\" Text=\"{Binding T0}\" Color=\"#FFFF3B3B\" " \
     "HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,0,0,0\" />" \
-    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"{Binding T1}\" " \
+    "<local:FZTextBlock Style=\"{StaticResource A_Style_FZTextBlock_HudSmall}\" Text=\"{Binding T1}\" Color=\"#FFFF3B3B\" " \
     "HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,80,0,0\" />" \
     "</Grid>"
 /* the elimination message in the look of the game's "RACE TO THE DESTINATION" banner: big white capitals in the upper middle of the screen, the racer's name in
