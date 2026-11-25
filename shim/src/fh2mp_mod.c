@@ -3240,6 +3240,7 @@ static void udp_ticket_send(fh_sock s, const void *bufs, DWORD cnt, const void *
 #include "nos_flames.inc"
 #include "ug_remote.inc"
 #include "lightbars.inc"
+#include "plates.inc"
 #include "race_wait.inc"
 #include "results_wait.inc"
 #include "event_fix.inc"

@@ -48,6 +48,8 @@ static void log_raw(const char *s)
 static void log_hex(unsigned long long value, int digits) { (void)value; (void)digits; }
 static void log_hexbytes(const unsigned char *p, unsigned n) { (void)p; (void)n; }
 static void log_dec(unsigned long value) { char b[24]; sprintf(b, "%lu", value); log_raw(b); }
+static void log_wide(const wchar_t *w) { char b[600]; WideCharToMultiByte(CP_UTF8, 0, w, -1, b, sizeof b, NULL, NULL); log_raw(b); }
+static int mem_equal(const unsigned char *a, const unsigned char *b, SIZE_T n) { return !memcmp(a, b, n); }
 #include "src/lighting_sync.inc"
 /* the game state the rule reads (picker_pi.inc, autodrive_rule.inc in the shim) */
 #define AD_FREE_ROAM 2
@@ -65,6 +67,7 @@ static FH2Mod *g_mod;
 static const char *plat_tag(const char *name) { return name; }
 static void plat_failed(const char *name, const void *at, const char *step) { (void)name; (void)at; (void)step; }
 #include "src/lightbars.inc"
+#include "src/plates.inc"
 
 /* ---- NitroSystem fake ---- */
 static char g_who[64];
@@ -183,9 +186,78 @@ int main(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "--vector")) { for (i = 0; i < MODS_REQUEST; i++) printf("%02x", packet[i]); puts(""); return 0; }
     if (argc > 1 && !strcmp(argv[1], "--vector2")) {
         /* v2: the same request with a flashing PoliceLightbars bar (tests/vectors/mods_request_v2.hex) */
-        mods_request_v(packet, g_ticket_key, g_xuid, 9, epoch, 6, MODS_NOS_SWITCH | MODS_NOS_ALLOWED | MODS_NOS_BURNING, MODS_ADDON_LIGHTS_ON, ug, 1);
+        mods_request_v(packet, g_ticket_key, g_xuid, 9, epoch, 6, MODS_NOS_SWITCH | MODS_NOS_ALLOWED | MODS_NOS_BURNING, MODS_ADDON_LIGHTS_ON, ug, NULL, MODS_V2);
         for (i = 0; i < MODS_REQUEST; i++) printf("%02x", packet[i]);
         puts("");
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "--vector3")) {
+        /* v3: NitroSystem with its switch, PoliceLightbars loaded (dark), the plate "FH2MP  {2}" (tests/vectors/mods_request_v3.hex) */
+        static const unsigned char plate[MODS_PLATE] = {MODS_PLATE_LOADED, 6, 8, 29, 13, 16, 0, 0, 39, 0};
+        unsigned len = mods_request_v(packet, g_ticket_key, g_xuid, 9, epoch, 6, MODS_NOS_SWITCH, MODS_ADDON_LIGHTBARS, ug, plate, MODS_V3);
+        assert(len == MODS_REQUEST_V3);
+        for (i = 0; i < len; i++) printf("%02x", packet[i]);
+        puts("");
+        return 0;
+    }
+    if (argc > 2 && !strcmp(argv[1], "--reply3")) {
+        /* the server's v3 reply (tests/vectors/mods_reply_v3.hex): owner 10, car 5 with that plate */
+        static const unsigned char plate[MODS_PLATE] = {MODS_PLATE_LOADED, 6, 8, 29, 13, 16, 0, 0, 39, 0};
+        unsigned char reply[MODS_LIMIT], bad[MODS_PLATE];
+        n = read_hex(argv[2], reply, sizeof reply);
+        assert(mods_response_v(reply, n, g_ticket_key, g_xuid, 9, 0, epoch, &server, out, &count, MODS_V3));
+        assert(server == MODS_SERVER_NOS_OK && count == 1 && out[0].owner == 10 && out[0].car == 5 && out[0].addons == MODS_ADDON_LIGHTBARS);
+        assert(!memcmp(out[0].ug, ug, MODS_UG) && !memcmp(out[0].plate, plate, MODS_PLATE));
+        assert(!mods_response_v(reply, n, g_ticket_key, g_xuid, 9, 0, epoch, &server, out, &count, MODS_V2));        /* not the answer to a v2 request */
+        reply[MODS_HEAD + MODS_RECORD + 1] = MODS_PLATE_SYMBOLS; hmac_sha256(g_ticket_key, 32, reply, n - 32, reply + n - 32);
+        assert(!mods_response_v(reply, n, g_ticket_key, g_xuid, 9, 0, epoch, &server, out, &count, MODS_V3));        /* a field past the stickers */
+        memset(bad, 0, sizeof bad); assert(mods_plate_valid(bad));
+        bad[1] = 1; assert(!mods_plate_valid(bad));                                                                  /* a plate without the mod */
+        memcpy(bad, plate, MODS_PLATE); bad[0] |= MODS_PLATE_REMOVED; assert(mods_plate_valid(bad));
+        bad[9] = 1; assert(!mods_plate_valid(bad));
+        puts("mods v3 reply vector: ok");
+        return 0;
+    }
+    if (argc > 2 && !strcmp(argv[1], "--plates-real")) {
+        /* LicencePlates 1.0.0's own files (argv[2]: its unpacked LicencePlates folder): the hiding table, one plate model's material names and
+         * hiding, the two player materials' texture names */
+        wchar_t dir[MAX_PATH], path[MAX_PATH + 200];
+        DWORD len = 0;
+        unsigned char *d;
+        long long at;
+        int names = 0, moved = 0, k;
+        unsigned char *before;
+        MultiByteToWideChar(CP_UTF8, 0, argv[2], -1, dir, MAX_PATH);
+        lstrcpyW(g_pl_plugins, dir); lstrcatW(g_pl_plugins, L"\\plugins");
+        pl_load_hide();
+        printf("PlateHide.csv: %u models\n", g_pl_nhide);
+        assert(g_pl_nhide > 300);
+        lstrcpyW(path, dir); lstrcatW(path, L"\\media\\cars\\ACU_IntegraR_01\\scene\\Exterior\\HZN\\hzn_glassr_a.modelbin");
+        assert((d = pl_read_file(path, &len)) != NULL);
+        for (at = 0; (at = pl_find(d, len, "\\hzn_plate_", (SIZE_T)at)) >= 0; at += 11) names++;
+        printf("hzn_glassr_a.modelbin: %u bytes, %d plate material names\n", (unsigned)len, names);
+        assert(names == 2 && pl_find(d, len, "\\hzn_plate_us_acu_integrar_01.materialbin", 0) >= 0 && pl_find(d, len, "\\hzn_plate_eu_", 0) < 0);   /* a US car; the shadow decal (hzn_plate_aodecal_us) is not a plate material */
+        before = malloc(len); memcpy(before, d, len);
+        assert(pl_hide_plate("cars\\acu_integrar_01\\scene\\exterior\\hzn\\hzn_glassr_a.modelbin", d, len));
+        for (k = 0; k < (int)len; k += 12) moved += memcmp(before + k, d + k, k + 12 <= (int)len ? 12 : (int)len - k) != 0;
+        printf("taken off: %d positions moved\n", moved);
+        assert(moved > 0);
+        free(before); HeapFree(GetProcessHeap(), 0, d);
+        for (k = 0; k < 2; k++) {
+            int n = 0;
+            lstrcpyW(path, dir); lstrcatW(path, L"\\media\\cars\\_library\\materials\\badges\\"); lstrcatW(path, g_pl_mat[k]);
+            assert((d = pl_read_file(path, &len)) != NULL);
+            for (at = 0; (at = pl_find(d, len, "_sp.swatchbin", (SIZE_T)at)) >= 0; at += 13) {
+                SIZE_T s = (SIZE_T)at;
+                while (s > 0 && d[s - 1] != '\\') s--;
+                assert(pl_find(d + s, (SIZE_T)at - s, g_pl_tex[k][n], 0) == 0);   /* atlas, normal, gloss in this order, as g_pl_tex names them */
+                n++;
+            }
+            printf("%ls: %d player textures\n", g_pl_mat[k], n);
+            assert(n == 3);
+            HeapFree(GetProcessHeap(), 0, d);
+        }
+        puts("plates real files: ok");
         return 0;
     }
     if (argc > 2 && !strcmp(argv[1], "--reply2")) {
@@ -230,6 +302,82 @@ int main(int argc, char **argv)
         memcpy(bad, ug, MODS_UG); bad[2] = 30; bad[3] = 3; bad[4] = 2; assert(!mods_ug_valid(bad));
         memcpy(bad, ug, MODS_UG); bad[21] = 0x40; bad[22] = 0x06; bad[19] = 0x88; bad[20] = 0xfa; assert(!mods_ug_valid(bad));   /* front < rear */
         memcpy(bad, ug, MODS_UG); bad[27] = 1; assert(!mods_ug_valid(bad));
+    }
+
+    /* LicencePlates' [Plate] as its plugin reads it (plate_text_ini), and back to the generator's text */
+    {
+        unsigned char p[MODS_PLATE];
+        char t[32];
+        static const unsigned char horizon[MODS_PLATE] = {MODS_PLATE_LOADED, 8, 15, 18, 9, 26, 15, 14, 37, 0};
+        plates_parse(L"HORIZON", 0, 0, p);                        /* the release's default: seven letters and the blue sticker */
+        assert(!memcmp(p, horizon, MODS_PLATE) && mods_plate_valid(p));
+        assert(plates_text(p + 1, t) == 10 && !strcmp(t, "HORIZON{0}"));
+        plates_parse(L"HORIZON{0}", 2, 0, p);                     /* a { in the text: no sticker added */
+        assert(!memcmp(p, horizon, MODS_PLATE));
+        plates_parse(L"FH2MP  {2}", 0, 1, p);                     /* as the editor saves it (quotes already taken off), taken off */
+        assert(p[0] == (MODS_PLATE_LOADED | MODS_PLATE_REMOVED) && p[1] == 6 && p[2] == 8 && p[3] == 29 && p[4] == 13 && p[5] == 16 && !p[6] && !p[7] && p[8] == 39);
+        plates_text(p + 1, t); assert(!strcmp(t, "FH2MP  {2}"));
+        plates_parse(L"ab1", 2, 0, p);                            /* lower case, short: spaces to 7, the gold sticker */
+        plates_text(p + 1, t); assert(!strcmp(t, "AB1    {2}"));
+        plates_parse(L"ab1", 7, 0, p);                            /* a sticker setting past 2 is blue, as the plugin clamps it */
+        plates_text(p + 1, t); assert(!strcmp(t, "AB1    {0}"));
+        plates_parse(L"{1}X-Y.Z{9}12345678", 0, 0, p);             /* other characters skipped, {9} drawn as {0}, eight fields at most */
+        plates_text(p + 1, t); assert(!strcmp(t, "{1}XYZ{0}123") && mods_plate_valid(p));
+        plates_parse(L"", 1, 0, p);
+        plates_text(p + 1, t); assert(!strcmp(t, "       {1}"));
+    }
+
+    /* a plate taken off: PlateHide.csv's vertices pulled into one point, nothing else touched */
+    {
+        unsigned char model[256];
+        unsigned idx[4] = {3, 1, 2, 0}, nvert = 4;
+        float pos[4][3] = {{1, 1, 1}, {2, 2, 2}, {3, 3, 3}, {4, 4, 4}};
+        pl_hide h;
+        memset(model, 0xee, sizeof model);
+        memcpy(model + 32, idx, sizeof idx);                      /* indices at 32 */
+        memcpy(model + 64 - 16, &nvert, 4);                       /* the vertex count 16 bytes before the positions */
+        memcpy(model + 64, pos, sizeof pos);                      /* positions at 64 */
+        memset(&h, 0, sizeof h);
+        lstrcpyA(h.rel, "cars\\abc_car_01\\scene\\exterior\\hzn\\hzn_bumperr_a.modelbin");
+        h.ioff = 32; h.icount = 4; h.posoff = 64; h.nr = 1; h.rr[0][0] = 1; h.rr[0][1] = 2;    /* triangles' indices 1..2: vertices 1 and 2 */
+        g_pl_hide = &h; g_pl_nhide = 1;
+        assert(!pl_hide_plate("cars\\abc_car_01\\scene\\exterior\\hzn\\other.modelbin", model, sizeof model));
+        assert(pl_hide_plate("x\\cars\\abc_car_01\\scene\\exterior\\hzn\\hzn_bumperr_a.modelbin", model, sizeof model));
+        assert(!memcmp(model + 64 + 12, pos[1], 12) && !memcmp(model + 64 + 24, pos[1], 12));     /* vertex 2 at vertex 1 */
+        assert(!memcmp(model + 64, pos[0], 12) && !memcmp(model + 64 + 36, pos[3], 12));          /* 0 and 3 kept */
+        h.posoff = sizeof model;                                                                   /* a model that is not the table's */
+        assert(!pl_hide_plate("cars\\abc_car_01\\scene\\exterior\\hzn\\hzn_bumperr_a.modelbin", model, sizeof model));
+        g_pl_hide = NULL; g_pl_nhide = 0;
+    }
+
+    /* our paths: a car scene's plate models and materials by its load code, its textures by the text code; anything else is the game's */
+    {
+        pl_file f;
+        static const unsigned char fields[MODS_PLATE_FIELDS] = {6, 8, 29, 13, 16, 0, 0, 39};
+        int tx;
+        memset(&g_pl, 0, sizeof g_pl);
+        g_pl_remote = 1;
+        lstrcpyA(g_pl.load[0].code, "0ab"); lstrcpyA(g_pl.load[0].car, "alf_4c_14"); g_pl.nload = 1;
+        tx = pl_text_for(fields);
+        assert(tx == 0 && !strcmp(g_pl.text[0].code, "00") && pl_text_for(fields) == 0);
+        assert(pl_classify(L"S:\\az\\mods\\Forza Horizon 2\\LicencePlates\\media\\cars\\ALF_4C_14\\scene\\Exterior\\0AB\\hzn_bumperr_a.modelbin", &f) == PL_MODEL &&
+               f.ld == &g_pl.load[0] && !lstrcmpW(f.real, L"S:\\az\\mods\\Forza Horizon 2\\LicencePlates\\media\\cars\\ALF_4C_14\\scene\\Exterior\\hzn\\hzn_bumperr_a.modelbin"));
+        assert(pl_classify(L"C:\\g\\media\\cars\\ALF_4C_14\\scene\\Exterior\\HZN\\hzn_bumperr_a.modelbin", &f) == PL_NONE);       /* the plate's own dir */
+        assert(pl_classify(L"C:\\g\\media\\cars\\ALF_4C_14\\scene\\Exterior\\0zz\\hzn_bumperr_a.modelbin", &f) == PL_NONE);       /* not one of our codes */
+        assert(pl_classify(L"C:\\g\\media\\cars\\_library\\materials\\badges\\0ab_plate_us_alf_4c_14.materialbin", &f) == PL_MATERIAL && f.us == 1 &&
+               !lstrcmpW(f.real, L"C:\\g\\media\\cars\\_library\\materials\\badges\\hzn_plate_us_alf_4c_14.materialbin"));
+        assert(pl_classify(L"C:\\g\\media\\cars\\_library\\materials\\badges\\0ab_plate_eu_alf_4c_14.materialbin", &f) == PL_MATERIAL && f.us == 0);
+        assert(pl_classify(L"C:\\g\\media\\cars\\_library\\materials\\badges\\hzn_plate_eu_alf_4c_14.materialbin", &f) == PL_NONE);
+        assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_us_nrml_00.swatchbin", &f) == PL_TEXTURE && f.us == 1 && f.k == 1 && f.text == 0 &&
+               !lstrcmpW(f.real, L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_us_nrml_sp.swatchbin"));
+        assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_00.swatchbin", &f) == PL_TEXTURE && f.us == 0 && f.k == 0);
+        assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_sp.swatchbin", &f) == PL_NONE);       /* the plugin's own */
+        assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_01.swatchbin", &f) == PL_NONE);       /* no such text */
+        assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2.swatchbin", &f) == PL_NONE);
+        g_pl_remote = 0;
+        assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_00.swatchbin", &f) == PL_NONE);       /* off: nothing is ours */
+        CloseHandle(g_pl.text[0].done[0]); CloseHandle(g_pl.text[0].done[1]);
+        memset(&g_pl, 0, sizeof g_pl);
     }
 
     /* Underglow's status -> the wire state */
