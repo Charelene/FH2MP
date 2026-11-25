@@ -5890,12 +5890,10 @@ static DWORD WINAPI late_init(LPVOID unused)
             }
             if (GetEnvironmentVariableW(L"FH2MP_NO_LMSLAPS", env, 8) == 0) {
                 patch_lms_laps();
-                /* hiding the game's lap counter and its end countdown does not work yet: blanking its texts left "/00:00.000 LAPS", skipping its update left
-                 * "00:00.000/00:00.000" (2026-11-24). They are off until FH2MP_LMS_HIDE_COUNTER=1 is set, for whoever takes it from here. */
+                patch_lms_counter();   /* the game's own lap counter says the mode's line, in its own place and font (lms_laps.inc) */
+                /* the game's "RACE ENDS IN" countdown: the getter says 0 during the mode; off until its look is checked in a game (FH2MP_LMS_HIDE_COUNTER=1) */
                 if (GetEnvironmentVariableW(L"FH2MP_LMS_HIDE_COUNTER", env, 8) != 0) {
-                    patch_lms_counter();
                     patch_lms_countdown();
-                    patch_lms_progress();
                 }
             }
             if (GetEnvironmentVariableW(L"FH2MP_NO_TUNEGATE", env, 8) == 0) {

@@ -536,22 +536,22 @@ int main(int argc, char **argv)
         lmh_view_t v;
         lms_state_t warm = {1, 0, 3, 5, 0}, cycle = {2, 0, 2, 5, 300}, last = {2, 2, 5, 5, 85}, out = {2, 1, 5, 4, 120}, duel = {3, 0, 1, 2, 0}, over = {4, 0, 1, 2, 0};
         lmh_view(&warm, 0, &v);
-        CHECK(v.shown && !v.alert && !strcmp(v.t0, "WARMUP LAP") && !v.t1[0] && !v.chip[0] && !v.ring);
+        CHECK(v.shown && !strcmp(v.t0, "WARMUP LAP") && !v.ring);
         lmh_view(&cycle, 0, &v);
-        CHECK(v.shown && !v.alert && !strcmp(v.t0, "0:30") && !v.t1[0] && !v.chip[0] && !v.ring);
+        CHECK(v.shown && !strcmp(v.t0, "0:30") && !v.ring);
         lmh_view(&cycle, 1200, &v);                                            /* the countdown runs on from when the state came */
         CHECK(!strcmp(v.t0, "0:29"));
-        lmh_view(&last, 0, &v);                                                /* last place, 8.5 s left: red, the ring is up */
-        CHECK(v.alert && !strcmp(v.t0, "0:09") && !v.t1[0] && v.ring && !strcmp(v.big, "8.5"));
+        lmh_view(&last, 0, &v);                                                /* last place, 8.5 s left: the ring is up */
+        CHECK(!strcmp(v.t0, "0:09") && v.ring && !strcmp(v.big, "8.5"));
         last.tenths = 20; lmh_view(&last, 2000, &v);                                /* nothing left: no ring at 0 */
-        CHECK(v.alert && !strcmp(v.t0, "0:00") && !v.ring);
+        CHECK(!strcmp(v.t0, "0:00") && !v.ring);
         last.tenths = 250;
-        lmh_view(&last, 0, &v);                                                /* last but with 25 s to go: red card, no ring yet */
-        CHECK(v.alert && v.ring == 0 && !strcmp(v.t0, "0:25"));
+        lmh_view(&last, 0, &v);                                                /* last but with 25 s to go: no ring yet */
+        CHECK(v.ring == 0 && !strcmp(v.t0, "0:25"));
         lmh_view(&out, 0, &v);
-        CHECK(v.alert && !strcmp(v.t0, "ELIMINATED") && !v.t1[0] && !v.chip[0] && !v.ring);
+        CHECK(!strcmp(v.t0, "ELIMINATED") && !v.ring);
         lmh_view(&duel, 0, &v);
-        CHECK(v.shown && !v.alert && !v.t0[0] && !v.t1[0] && !v.chip[0]);          /* the final lap says nothing */
+        CHECK(v.shown && !v.t0[0]);                                                /* the final lap says nothing */
         lmh_view(&over, 0, &v);
         CHECK(v.shown && !v.t0[0]);
         lmh_view(&cycle, LMH_SILENT_MS + 1, &v);                               /* silence: nothing shown */
