@@ -1,5 +1,5 @@
 /* Last Man Standing in the game's own race machinery: the final lap in the laps end condition, the frozen car of an eliminated racer, and the
- * game's own lap counter, which says the mode's line instead of "1/10 LAPS".
+ * game's own lap counter, which says nothing while the mode runs (its line is drawn by the HUD layer instead).
  *
  * The final lap (the user, 2026-11-24: the race must end for every player). The race of every client is a laps race of 10 laps, so nobody finishes
  * before the server's eliminations are done. The game copies the lap count out of the options when it builds the end condition and never reads it
@@ -16,18 +16,16 @@
  * Player::GetStrongCarReference), the car's dynamics interface at Car+0x4c08, its velocity read through vtable +0x288 and set through vtable +0x290,
  * the reference released through vtable +0x18]. Not finished: the game ranks by finishing order, and the racers that went out come last.
  *
- * The lap counter (the user, 2026-11-24: "why 10, why is it even visible"): HUDRaceProgressControl draws the race's lap counter, fed by
- * HUDRaceProgressComponent's view model. The big line is the view model's CurrentLap "/" NumLaps and then its Units while the race is a circuit,
- * and its Progress + Units for the game's other races [C: decompile; the control's own XAML (HUDRaceProgressControl.xaml) picks the template on
- * IsCircuit]. The view model keeps those texts in fields and tells the HUD with the property's change notice; the game's own setters (e.g.
- * +0x793b40 for Progress) store the field, take one count of the new String, give the old one back and notify. This does the same, from inside the
- * component's own frame update (game+0x783900), after the game has written its numbers:
- *   - IsCircuit = 0, so the control takes the template with no "/" and no total laps;
- *   - Progress = the line the server says (WARMUP LAP, the cycle's clock, ELIMINATED, or a space in the final);
- *   - Units = one space, so the game's "LAPS" does not follow the line.
- * The list under the counter (TIME, LAP, BEST) is the game's own and stays as it is. The two earlier attempts blanked the end condition's texts
- * and left "/00:00.000 LAPS" (2026-11-24), then stopped this update and left "00:00.000/00:00.000". The text comes from the HUD worker
- * (lms_hud.inc lml_counter_text) through a sequence counter, so the frame hook always copies a whole line. */
+ * The lap counter (the user, 2026-11-24: "why 10, why is it even visible"): HUDRaceProgressControl draws it, fed by HUDRaceProgressComponent's
+ * view model. The circuit template draws CurrentLap "/" NumLaps and Units, the game's other template Progress + Units, picked by the IsCircuit
+ * switch [C: decompile; the control's own XAML (HUDRaceProgressControl.xaml) picks the template on IsCircuit]. The view model keeps those texts
+ * in fields (+0x120 CurrentLap, +0x128 NumLaps, +0x130 Progress, +0x138 Units, +0x148 IsCircuit: a byte); the game's own setters (+0x793b40 for
+ * Progress, +0x793f50 for Units, +0xad7930 for IsCircuit) store the field, take one count of the new String (count at +0x10), give the old one
+ * back and notify with the static property. This does the same from inside the component's own frame update (game+0x783900), after the game has
+ * written its numbers: Progress and Units become one space and IsCircuit goes off, so the counter draws nothing. The list under it (TIME, LAP,
+ * BEST) is the game's own and stays. The line itself is drawn by the HUD layer (lms_hud.inc) at the counter's own place and in its own font,
+ * because only that text can turn red for the racer in last place. Earlier attempts blanked the end condition's texts and left "/00:00.000 LAPS",
+ * then stopped this update and left "00:00.000/00:00.000" (2026-11-24). */
 #define LML_UPDATE_RVA 0x9a1780u
 #define LML_NUMLAPS_OFF 0xcu
 #define LML_SERVICE_PROVIDER_RVA 0x34aba60u
@@ -47,7 +45,7 @@ static volatile LONG g_lml_out;           /* this racer was eliminated: its car 
 static volatile LONG g_lml_frozen_told;
 static volatile LONG g_lml_active;        /* the server runs Last Man Standing for this game (lms_hud.inc) */
 
-/* ---- the lap counter ---- */
+/* ---- the game's own lap counter ---- */
 #define LMC_UPDATE_RVA 0x783900u          /* HUDRaceProgressComponent::Update */
 #define LMC_DATA_OBJECT 0xd0u             /* the component's view model */
 #define LMC_PROGRESS_FIELD 0x130u         /* the view model's Progress text */
@@ -69,55 +67,12 @@ static lmc_property_fn g_lmc_prop_progress, g_lmc_prop_units, g_lmc_prop_iscircu
 static void **(*g_lmc_make_string)(void **out, const char *text, int length);
 static void **(*g_lmc_text_from)(void **out, void **display);
 static void (*g_lmc_free)(void *object);
-static volatile LONG g_lmc_seq;            /* odd while the HUD worker writes the line, the frame hook reads it between even numbers */
-static char g_lmc_want[24];                /* the line the server says (written by the HUD worker) */
-static char g_lmc_have[24];                /* the line the counter shows now (the UI thread only) */
+static void *g_lmc_blank;                  /* the one-space String the counter's two texts hold (a count of its own) */
 static void *g_lmc_units_saved;            /* the counter's own unit text while it is blanked, plus one count (the UI thread only) */
 static int g_lmc_units_done;               /* the unit text is blanked now (the UI thread only) */
 static int g_lmc_mode_forced;              /* IsCircuit is off now (the UI thread only) */
 static unsigned char g_lmc_circuit_was = 1; /* what IsCircuit was before the mode took it over (the UI thread only) */
 static volatile LONG g_lmc_told;           /* the one log line about the counter */
-
-/* One line for the game's counter, from the HUD worker (lms_hud.inc). A blank line is one space: an empty String left the control's own
- * "00:00.000" fallback in place (2026-11-24). */
-static void lml_counter_text(const char *text)
-{
-    int i;
-    if (!text || !text[0]) {
-        text = " ";
-    }
-    if (!lstrcmpA(text, g_lmc_want)) {
-        return;
-    }
-    InterlockedIncrement(&g_lmc_seq);
-    for (i = 0; i < (int)sizeof g_lmc_want - 1 && text[i]; i++) {
-        g_lmc_want[i] = text[i];
-    }
-    g_lmc_want[i] = 0;
-    InterlockedIncrement(&g_lmc_seq);
-}
-
-/* The newest whole line, or "" when it could not be read whole (the counter keeps what it has). */
-static void lml_counter_poll(char *out, int size)
-{
-    LONG a, b;
-    int i, tries;
-    for (tries = 0; tries < 8; tries++) {
-        a = g_lmc_seq;
-        if (a & 1) {
-            continue;
-        }
-        for (i = 0; i < size - 1 && g_lmc_want[i]; i++) {
-            out[i] = g_lmc_want[i];
-        }
-        out[i] = 0;
-        b = g_lmc_seq;
-        if (a == b) {
-            return;
-        }
-    }
-    out[0] = 0;
-}
 
 static void lml_counter_release(void *object)
 {
@@ -126,32 +81,41 @@ static void lml_counter_release(void *object)
     }
 }
 
-/* Puts a String into one of the view model's text fields the way the game's own setter does (+0x793b40 for Progress): the field takes one count of
- * the new String, the old value is given back, and the property's change notice follows. */
-static int lml_counter_put(void *object, unsigned field, lmc_property_fn property, const char *text)
+/* One space, made once: an empty String left the control's own "00:00.000" fallback in place (2026-11-24), a space draws nothing. */
+static void *lml_counter_blank_string(void)
 {
-    void *display = NULL, *value = NULL, *old;
-    if (!g_lmc_make_string || !g_lmc_text_from || !g_lmc_notify || !property) {
-        return 0;
+    void *display = NULL, *value = NULL;
+    if (g_lmc_blank) {
+        return g_lmc_blank;
     }
-    g_lmc_make_string(&display, text, -1);
+    if (!g_lmc_make_string || !g_lmc_text_from) {
+        return NULL;
+    }
+    g_lmc_make_string(&display, " ", -1);
     g_lmc_text_from(&value, &display);
     if (display) {
         (*(void (***)(void *))display)[3](display);
     }
-    if (!value) {
+    g_lmc_blank = value;
+    return g_lmc_blank;
+}
+
+/* Puts the blank into one of the view model's text fields the way the game's own setter does: the field takes one count, the old value is given
+ * back, and the property's change notice follows. */
+static int lml_counter_blank_field(void *object, unsigned field, lmc_property_fn property)
+{
+    void *blank = lml_counter_blank_string(), *old;
+    if (!blank || !g_lmc_notify || !property) {
         return 0;
     }
     old = *(void **)((unsigned char *)object + field);
-    if (old == value) {
-        lml_counter_release(value);
+    if (old == blank) {
         return 1;
     }
-    *(void **)((unsigned char *)object + field) = value;
-    InterlockedIncrement((volatile LONG *)((unsigned char *)value + LMC_COUNT));
+    *(void **)((unsigned char *)object + field) = blank;
+    InterlockedIncrement((volatile LONG *)((unsigned char *)blank + LMC_COUNT));
     lml_counter_release(old);
     g_lmc_notify(object, property());
-    lml_counter_release(value);
     return 1;
 }
 
@@ -169,7 +133,7 @@ static void lml_counter_blank_units(void *object)
         }
         g_lmc_units_saved = own;
     }
-    if (lml_counter_put(object, LMC_UNITS_FIELD, g_lmc_prop_units, " ")) {
+    if (lml_counter_blank_field(object, LMC_UNITS_FIELD, g_lmc_prop_units)) {
         g_lmc_units_done = 1;
     }
 }
@@ -202,7 +166,6 @@ static void lml_counter_restore(void *object)
 static void lml_counter_apply(void *component)
 {
     void *object = NULL;
-    char text[sizeof g_lmc_want];
 
     if (!read_game_memory((const unsigned char *)component + LMC_DATA_OBJECT, &object, sizeof object) || !object) {
         return;
@@ -222,18 +185,12 @@ static void lml_counter_apply(void *component)
             }
         }
         g_lmc_mode_forced = 1;
-        g_lmc_have[0] = 0;                      /* the game's own update wrote its numbers again: our line goes in afresh */
         if (InterlockedIncrement(&g_lmc_told) == 1) {
             log_begin();
-            log_raw("lms-laps: the game's lap counter takes Last Man Standing's line from here on (game+0x783900)\n");
+            log_raw("lms-laps: the game's lap counter says nothing from here on; the HUD draws the line (game+0x783900)\n");
         }
     }
-    lml_counter_poll(text, sizeof text);
-    if (text[0] && lstrcmpA(text, g_lmc_have)) {
-        if (lml_counter_put(object, LMC_PROGRESS_FIELD, g_lmc_prop_progress, text)) {
-            lstrcpynA(g_lmc_have, text, sizeof g_lmc_have);
-        }
-    }
+    lml_counter_blank_field(object, LMC_PROGRESS_FIELD, g_lmc_prop_progress);   /* the game writes it every frame: blank it every frame */
     lml_counter_blank_units(object);
 }
 
@@ -274,7 +231,7 @@ static int patch_lms_counter(void)
         return 0;
     }
     log_begin();
-    log_raw("hook: lms-laps: the game's lap counter says Last Man Standing's line (game+0x783900)\n");
+    log_raw("hook: lms-laps: the game's own lap counter is blank while Last Man Standing runs (game+0x783900)\n");
     return 1;
 }
 
