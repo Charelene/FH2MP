@@ -73,6 +73,7 @@ static pl_gen_fn g_pl_gen;
 static volatile LONG g_pl_loaded;       /* the pinned plugin is loaded: this player's plate is read and sent */
 static volatile LONG g_pl_remote;       /* other players' plates are drawn */
 static wchar_t g_pl_ini[MAX_PATH + 40], g_pl_plugins[MAX_PATH + 40], g_pl_cache[MAX_PATH + 40];
+static wchar_t g_pl_media[MAX_PATH + 40];   /* LicencePlates' own media folder ("" until the file hooks are in) */
 static unsigned char g_pl_local[MODS_PLATE];
 static DWORD g_pl_tls = TLS_OUT_OF_INDEXES;        /* set while the shim opens files itself */
 static DWORD g_pl_scene_tls = TLS_OUT_OF_INDEXES;  /* the presentation of the car scene this thread reads (inside ReadScene), 1 none */
@@ -679,16 +680,16 @@ static void pl_rename(const wchar_t *path, const wchar_t *name, wchar_t *out, un
     lstrcatW(out, name);
 }
 
-enum { PL_NONE, PL_MODEL, PL_MATERIAL, PL_TEXTURE };
+enum { PL_NONE, PL_MODEL, PL_MATERIAL, PL_TEXTURE, PL_RELOCATE };
 typedef struct { int kind, us, k, text; pl_load *ld; wchar_t real[MAX_PATH + 80]; } pl_file;
 
 /* What a path the game asks for is to us: one of our cars' plate models or materials (real: the file it stands for), or one of our textures
  * (real: the mod's own player texture of that kind, for its size). */
-static int pl_classify(const wchar_t *n, pl_file *f)
+static int pl_classify_ours(const wchar_t *n, pl_file *f)
 {
     int at, i, k, us;
     f->kind = PL_NONE;
-    if (!n || !g_pl_remote || pl_tls_busy()) return PL_NONE;
+    if (!g_pl_remote) return PL_NONE;
     if ((at = pl_wfind(n, "\\scene\\exterior\\")) >= 0 && n[at + 19] == L'\\' && (f->ld = pl_load_at(n, at + 16)) != NULL) {
         pl_swap(n, at + 16, "hzn", 3, f->real, MAX_PATH + 80);
         return f->kind = PL_MODEL;
@@ -715,6 +716,31 @@ static int pl_classify(const wchar_t *n, pl_file *f)
                 return f->kind = PL_TEXTURE;
             }
     return PL_NONE;
+}
+
+/* Extra Options finds a mod's files from a list it makes at start, so the plugin's "\hzp\" names and ours are not in it, and it looks for
+ * them in plugins' media folders instead (seen: Weather Control's). A "...\media\cars\..." path outside LicencePlates' media folder that is
+ * one of those is sent to the same file in LicencePlates' media folder: PL_RELOCATE (the plugin's, real = that path) or one of ours. */
+static int pl_classify(const wchar_t *n, pl_file *f)
+{
+    wchar_t moved[MAX_PATH + 80];
+    int i, rest = -1, ml;
+    f->kind = PL_NONE;
+    if (!n || !g_pl_media[0] || pl_tls_busy()) return PL_NONE;
+    for (i = 0; n[i]; i++)
+        if (n[i] == L'\\' && pl_wfind(n + i, "\\media\\cars\\") == 0) rest = i + 7;
+    ml = lstrlenW(g_pl_media);
+    if (rest > 0 && !(rest - 1 == ml && CompareStringOrdinal(n, ml, g_pl_media, ml, TRUE) == CSTR_EQUAL) &&
+        ml + lstrlenW(n + rest) + 2 < MAX_PATH + 80) {
+        lstrcpyW(moved, g_pl_media); lstrcatW(moved, L"\\"); lstrcatW(moved, n + rest);
+        if (pl_classify_ours(moved, f) != PL_NONE) return f->kind;
+        if (pl_wfind(moved, "\\scene\\exterior\\hzp\\") >= 0 || pl_wfind(moved, "\\materials\\badges\\hzp_plate_") >= 0) {
+            lstrcpyW(f->real, moved);
+            return f->kind = PL_RELOCATE;
+        }
+        return PL_NONE;
+    }
+    return pl_classify_ours(n, f);
 }
 
 /* Opens a file we wrote the way the game asked for its own (deleted when the game closes it, when `once`). */
@@ -802,7 +828,8 @@ static HANDLE WINAPI pl_cfw(LPCWSTR n, DWORD a, DWORD sh, LPSECURITY_ATTRIBUTES 
 {
     pl_file f;
     HANDLE h = INVALID_HANDLE_VALUE;
-    if (pl_classify(n, &f) == PL_NONE || c != OPEN_EXISTING || (a & (GENERIC_WRITE | FILE_WRITE_DATA))) return g_pl_cfw(n, a, sh, sa, c, fl, t);
+    if (pl_classify(n, &f) == PL_RELOCATE) return g_pl_cfw(f.real, a, sh, sa, c, fl, t);     /* the plugin's alias opens it */
+    if (f.kind == PL_NONE || c != OPEN_EXISTING || (a & (GENERIC_WRITE | FILE_WRITE_DATA))) return g_pl_cfw(n, a, sh, sa, c, fl, t);
     switch (f.kind) {
     case PL_MODEL: h = pl_open_model(&f, a, sh, sa, fl, t); break;
     case PL_MATERIAL: h = pl_open_material(&f, a, sh, sa, fl, t); break;
@@ -879,27 +906,61 @@ static void pl_clean_cache(void)
 
 /* After every mod has started (the mod state worker): finds the plugin, shares this player's plate and, online with the lighting hooks, draws
  * the other players' plates. */
+/* The pinned plugin's folders and the file hooks (once): the hooks also send Extra Options' look-ups of the plugin's "\hzp\" files, and of
+ * ours, to LicencePlates' own media folder (pl_classify). 1 when the pinned plugin is loaded. */
+static int pl_files_setup(void)
+{
+    static volatile LONG state;     /* 0 not yet, 1 ready, 2 not available */
+    static SRWLOCK once = SRWLOCK_INIT;
+    HMODULE m, kb;
+    wchar_t dll[MAX_PATH + 40];
+    int i, last = -1;
+    if (state) return state == 1;
+    AcquireSRWLockExclusive(&once);
+    if (state) { ReleaseSRWLockExclusive(&once); return state == 1; }
+    if (g_pl_tls == TLS_OUT_OF_INDEXES) g_pl_tls = TlsAlloc();
+    if (g_pl_scene_tls == TLS_OUT_OF_INDEXES) g_pl_scene_tls = TlsAlloc();
+    m = GetModuleHandleW(L"PlateLight.dll");
+    if (m && GetModuleFileNameW(m, dll, MAX_PATH))
+        for (i = 0; dll[i]; i++) if (dll[i] == L'\\' || dll[i] == L'/') last = i;
+    if (last > 0 && pl_dll_pinned(dll)) {
+        lstrcpynW(g_pl_plugins, dll, last + 1);
+        lstrcpyW(g_pl_ini, g_pl_plugins); lstrcatW(g_pl_ini, L"\\PlateLight.ini");
+        lstrcpyW(g_pl_media, g_pl_plugins);
+        for (i = 0, last = -1; g_pl_media[i]; i++) if (g_pl_media[i] == L'\\' || g_pl_media[i] == L'/') last = i;
+        if (last > 0) { g_pl_media[last] = 0; lstrcatW(g_pl_media, L"\\media"); }
+        kb = GetModuleHandleW(L"kernelbase.dll");
+        if (!kb) kb = GetModuleHandleW(L"kernel32.dll");
+        if (last > 0 && kb &&
+            plat_hook("plates: file open", (void *)GetProcAddress(kb, "CreateFileW"), (void *)pl_cfw, (void **)&g_pl_cfw) &&
+            plat_hook("plates: file attributes", (void *)GetProcAddress(kb, "GetFileAttributesW"), (void *)pl_gfa, (void **)&g_pl_gfa) &&
+            plat_hook("plates: file attributes ex", (void *)GetProcAddress(kb, "GetFileAttributesExW"), (void *)pl_gfax, (void **)&g_pl_gfax) &&
+            plat_hook("plates: file search", (void *)GetProcAddress(kb, "FindFirstFileExW"), (void *)pl_fffx, (void **)&g_pl_fffx)) {
+            InterlockedExchange(&state, 1);
+            log_begin(); log_raw("hook: plates: Extra Options' look-ups of LicencePlates' car files go to its own folder (file hooks)\n");
+        } else {
+            g_pl_media[0] = 0;
+            InterlockedExchange(&state, 2);
+            log_begin(); log_raw("plates: the file hooks could not be made: LicencePlates' own plate may keep the game loading\n");
+        }
+    } else InterlockedExchange(&state, 2);
+    ReleaseSRWLockExclusive(&once);
+    return state == 1;
+}
+
 static void plates_start_hooks(unsigned char *img, const wchar_t *azimuth_dir, int share)
 {
     HMODULE m = GetModuleHandleW(L"PlateLight.dll");
-    wchar_t dll[MAX_PATH + 40], env[8];
-    HMODULE kb;
+    wchar_t env[8];
     HANDLE worker;
-    int i, last = -1;
-    if (!m || !GetModuleFileNameW(m, dll, MAX_PATH)) {
+    if (!m) {
         log_begin();
         log_raw("plates: LicencePlates is not loaded (not installed, or off in Extra Options' mod list): this player's plate is not shared, other players' cars keep the HORIZON plate\n");
         return;
     }
-    for (i = 0; dll[i]; i++) if (dll[i] == L'\\' || dll[i] == L'/') last = i;
-    if (last < 0) return;
-    lstrcpynW(g_pl_plugins, dll, last + 1);
-    lstrcpyW(g_pl_ini, g_pl_plugins); lstrcatW(g_pl_ini, L"\\PlateLight.ini");
-    g_pl_tls = TlsAlloc();
-    g_pl_scene_tls = TlsAlloc();
-    if (!pl_dll_pinned(dll)) {
+    if (!pl_files_setup()) {
         log_begin();
-        log_raw("plates: PlateLight.dll is not LicencePlates 1.0.0 (its SHA-256 differs): this player's plate is not shared, other players' cars keep the HORIZON plate\n");
+        log_raw("plates: PlateLight.dll is not LicencePlates 1.0.0 (its SHA-256 differs), or its file hooks failed: this player's plate is not shared, other players' cars keep the HORIZON plate\n");
         return;
     }
     InterlockedExchange(&g_pl_loaded, 1);
@@ -925,14 +986,8 @@ static void plates_start_hooks(unsigned char *img, const wchar_t *azimuth_dir, i
         return;
     }
     CloseHandle(worker);
-    kb = GetModuleHandleW(L"kernelbase.dll");
-    if (!kb) kb = GetModuleHandleW(L"kernel32.dll");
     if (!mods_entry_ok(img, PL_RSM_RVA, g_pl_rsm_code, sizeof g_pl_rsm_code, "the car scene's model read") ||
-        !mods_entry_ok(img, PL_RS_RVA, g_pl_rs_code, sizeof g_pl_rs_code, "the car scene read") || !kb ||
-        !plat_hook("plates: file open", (void *)GetProcAddress(kb, "CreateFileW"), (void *)pl_cfw, (void **)&g_pl_cfw) ||
-        !plat_hook("plates: file attributes", (void *)GetProcAddress(kb, "GetFileAttributesW"), (void *)pl_gfa, (void **)&g_pl_gfa) ||
-        !plat_hook("plates: file attributes ex", (void *)GetProcAddress(kb, "GetFileAttributesExW"), (void *)pl_gfax, (void **)&g_pl_gfax) ||
-        !plat_hook("plates: file search", (void *)GetProcAddress(kb, "FindFirstFileExW"), (void *)pl_fffx, (void **)&g_pl_fffx) ||
+        !mods_entry_ok(img, PL_RS_RVA, g_pl_rs_code, sizeof g_pl_rs_code, "the car scene read") ||
         !plat_hook("plates: car scene model read", img + PL_RSM_RVA, (void *)pl_rsm, (void **)&g_pl_rsm_orig) ||
         !plat_hook("plates: car scene read", img + PL_RS_RVA, (void *)pl_rs, (void **)&g_pl_rs_orig)) {
         log_begin(); log_raw("plates: a hook could not be made: other players' cars keep the HORIZON plate\n");
@@ -940,7 +995,7 @@ static void plates_start_hooks(unsigned char *img, const wchar_t *azimuth_dir, i
     }
     InterlockedExchange(&g_pl_remote, 1);
     log_begin();
-    log_raw("hook: plates: other players' cars get their owners' licence plates (game+0x11aecb0, +0x11adee0, file hooks; plate hiding: ");
+    log_raw("hook: plates: other players' cars get their owners' licence plates (game+0x11aecb0, +0x11adee0; plate hiding: ");
     log_dec(g_pl_nhide); log_raw(" models)\n");
 }
 
@@ -959,7 +1014,7 @@ static const unsigned char g_pl_start_code[12] = {0x41, 0x57, 0x41, 0x56, 0x41, 
 static BOOL (WINAPI *g_pl_rpm)(HANDLE, LPCVOID, LPVOID, SIZE_T, SIZE_T *);
 static volatile LONG g_pl_gate_open, g_pl_gate_reads, g_pl_gate_passed;
 static volatile LONG64 g_pl_gate_last;
-static HANDLE g_pl_hooks_done;
+static volatile LONG g_pl_hooks_finished;  /* plates_start ran (the mod state worker; offline it never does) */
 
 static BOOL WINAPI pl_rpm(HANDLE p, LPCVOID at, LPVOID out, SIZE_T n, SIZE_T *got)
 {
@@ -991,9 +1046,11 @@ static DWORD WINAPI pl_gate_thread(void *unused)
 {
     HMODULE m;
     ULONGLONG last;
+    int i;
     (void)unused;
     g_api->wait_for_mods(0xFFFFFFFFu);
-    if (g_pl_hooks_done) WaitForSingleObject(g_pl_hooks_done, 20000);   /* our own hooks (the mod state worker); offline it is not set */
+    for (i = 0; i < 400 && !g_pl_hooks_finished; i++) Sleep(50);   /* our own hooks first (the mod state worker); offline 20 s */
+    pl_files_setup();   /* the plugin's own car files need them: offline too */
     Sleep(500);
     InterlockedExchange(&g_pl_gate_open, 1);
     last = (ULONGLONG)g_pl_gate_last;
@@ -1016,7 +1073,7 @@ static void plates_gate_start(void)
     wchar_t env[8];
     if (GetEnvironmentVariableW(L"FH2MP_NO_PLATES_GATE", env, 8) != 0) return;
     if (!kb) kb = GetModuleHandleW(L"kernel32.dll");
-    g_pl_hooks_done = CreateEventW(NULL, TRUE, FALSE, NULL);
+
     if (!kb || !plat_hook("plates: memory read", (void *)GetProcAddress(kb, "ReadProcessMemory"), (void *)pl_rpm, (void **)&g_pl_rpm)) return;
     if ((t = CreateThread(NULL, 0, pl_gate_thread, NULL, 0, NULL)) != NULL) CloseHandle(t);
     else InterlockedExchange(&g_pl_gate_open, 1);
@@ -1025,5 +1082,5 @@ static void plates_gate_start(void)
 static void plates_start(unsigned char *img, const wchar_t *azimuth_dir, int share)
 {
     plates_start_hooks(img, azimuth_dir, share);
-    if (g_pl_hooks_done) SetEvent(g_pl_hooks_done);
+    InterlockedExchange(&g_pl_hooks_finished, 1);
 }

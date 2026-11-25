@@ -360,22 +360,40 @@ int main(int argc, char **argv)
         lstrcpyA(g_pl.load[0].code, "0ab"); lstrcpyA(g_pl.load[0].car, "alf_4c_14"); g_pl.nload = 1;
         tx = pl_text_for(fields);
         assert(tx == 0 && !strcmp(g_pl.text[0].code, "00") && pl_text_for(fields) == 0);
-        assert(pl_classify(L"S:\\az\\mods\\Forza Horizon 2\\LicencePlates\\media\\cars\\ALF_4C_14\\scene\\Exterior\\0AB\\hzn_bumperr_a.modelbin", &f) == PL_MODEL &&
-               f.ld == &g_pl.load[0] && !lstrcmpW(f.real, L"S:\\az\\mods\\Forza Horizon 2\\LicencePlates\\media\\cars\\ALF_4C_14\\scene\\Exterior\\hzn\\hzn_bumperr_a.modelbin"));
-        assert(pl_classify(L"C:\\g\\media\\cars\\ALF_4C_14\\scene\\Exterior\\HZN\\hzn_bumperr_a.modelbin", &f) == PL_NONE);       /* the plate's own dir */
+#define LP L"S:\\az\\mods\\Forza Horizon 2\\LicencePlates\\media"
+#define WC L"S:\\az\\mods\\Forza Horizon 2\\Extra Options - Weather Control\\plugins\\EO_WeatherControl\\Media"
+        g_pl_media[0] = 0;
+        assert(pl_classify(LP L"\\cars\\ALF_4C_14\\scene\\Exterior\\0AB\\hzn_bumperr_a.modelbin", &f) == PL_NONE);     /* no file hooks yet */
+        lstrcpyW(g_pl_media, LP);
+        assert(pl_classify(LP L"\\cars\\ALF_4C_14\\scene\\Exterior\\0AB\\hzn_bumperr_a.modelbin", &f) == PL_MODEL &&
+               f.ld == &g_pl.load[0] && !lstrcmpW(f.real, LP L"\\cars\\ALF_4C_14\\scene\\Exterior\\hzn\\hzn_bumperr_a.modelbin"));
+        /* Extra Options looking in another folder's media: ours and the plugin's are sent to LicencePlates' media folder, nothing else */
+        assert(pl_classify(WC L"\\cars\\ALF_4C_14\\scene\\Exterior\\0ab\\hzn_bumperr_a.modelbin", &f) == PL_MODEL &&
+               !lstrcmpW(f.real, LP L"\\cars\\ALF_4C_14\\scene\\Exterior\\hzn\\hzn_bumperr_a.modelbin"));
+        assert(pl_classify(WC L"\\cars\\for_rangert6_14\\scene\\exterior\\hzp\\hzn_glassrf_a.modelbin", &f) == PL_RELOCATE &&
+               !lstrcmpW(f.real, LP L"\\cars\\for_rangert6_14\\scene\\exterior\\hzp\\hzn_glassrf_a.modelbin"));
+        assert(pl_classify(L"C:\\g\\media\\cars\\_library\\materials\\badges\\hzp_plate_us_alf_4c_14.materialbin", &f) == PL_RELOCATE &&
+               !lstrcmpW(f.real, LP L"\\cars\\_library\\materials\\badges\\hzp_plate_us_alf_4c_14.materialbin"));
+        assert(pl_classify(LP L"\\cars\\for_rangert6_14\\scene\\exterior\\hzp\\hzn_glassrf_a.modelbin", &f) == PL_NONE);   /* already there */
+        assert(pl_classify(WC L"\\cars\\ALF_4C_14\\scene\\Exterior\\HZN\\hzn_bumperr_a.modelbin", &f) == PL_NONE);       /* the plate's own dir */
         assert(pl_classify(L"C:\\g\\media\\cars\\ALF_4C_14\\scene\\Exterior\\0zz\\hzn_bumperr_a.modelbin", &f) == PL_NONE);       /* not one of our codes */
+        assert(pl_classify(L"C:\\g\\media\\ui\\textures\\x.swatchbin", &f) == PL_NONE);
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\materials\\badges\\0ab_plate_us_alf_4c_14.materialbin", &f) == PL_MATERIAL && f.us == 1 &&
-               !lstrcmpW(f.real, L"C:\\g\\media\\cars\\_library\\materials\\badges\\hzn_plate_us_alf_4c_14.materialbin"));
+               !lstrcmpW(f.real, LP L"\\cars\\_library\\materials\\badges\\hzn_plate_us_alf_4c_14.materialbin"));
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\materials\\badges\\0ab_plate_eu_alf_4c_14.materialbin", &f) == PL_MATERIAL && f.us == 0);
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\materials\\badges\\hzn_plate_eu_alf_4c_14.materialbin", &f) == PL_NONE);
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_us_nrml_00.swatchbin", &f) == PL_TEXTURE && f.us == 1 && f.k == 1 && f.text == 0 &&
-               !lstrcmpW(f.real, L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_us_nrml_sp.swatchbin"));
+               !lstrcmpW(f.real, LP L"\\cars\\_library\\textures\\hzn\\hzn_us_nrml_sp.swatchbin"));
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_00.swatchbin", &f) == PL_TEXTURE && f.us == 0 && f.k == 0);
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_sp.swatchbin", &f) == PL_NONE);       /* the plugin's own */
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_01.swatchbin", &f) == PL_NONE);       /* no such text */
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2.swatchbin", &f) == PL_NONE);
         g_pl_remote = 0;
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_00.swatchbin", &f) == PL_NONE);       /* off: nothing is ours */
+        assert(pl_classify(WC L"\\cars\\for_rangert6_14\\scene\\exterior\\hzp\\hzn_glassrf_a.modelbin", &f) == PL_RELOCATE);  /* the plugin's still are */
+        g_pl_media[0] = 0;
+#undef LP
+#undef WC
         CloseHandle(g_pl.text[0].done[0]); CloseHandle(g_pl.text[0].done[1]);
         memset(&g_pl, 0, sizeof g_pl);
     }
