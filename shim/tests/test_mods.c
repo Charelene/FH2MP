@@ -345,6 +345,29 @@ int main(int argc, char **argv)
         memset(&g_pl, 0, sizeof g_pl);
     }
 
+    /* a new plate on a car on the road: the game's copy of the old texture data is found by samples and only the changed blocks are written */
+    {
+        SIZE_T n = 300000, j;
+        unsigned char *old = HeapAlloc(GetProcessHeap(), 0, n), *neu = HeapAlloc(GetProcessHeap(), 0, n);
+        unsigned char *game = VirtualAlloc(NULL, n + 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        ULONG_PTR at[PL_LIVE_COPIES];
+        unsigned c, w;
+        assert(old && neu && game);
+        for (j = 0; j < n; j++) old[j] = (unsigned char)((j * 2654435761u) >> 13);
+        memcpy(neu, old, n);
+        for (j = 1000; j < 1640; j++) neu[j] ^= 0x5a;                 /* in eleven 64-byte blocks (960..1663) */
+        memcpy(game + 256, old, n);
+        if (g_pl_write_tls == TLS_OUT_OF_INDEXES) g_pl_write_tls = TlsAlloc();
+        c = pl_find_copies(old, n, neu, n, at);
+        assert(c >= 1);
+        for (j = 0; j < c && at[j] != (ULONG_PTR)(game + 256); j++) {}
+        assert(j < c);
+        w = pl_write_blocks((ULONG_PTR)(game + 256), neu, n);
+        assert(w == 11 && !memcmp(game + 256, neu, n));
+        assert(pl_write_blocks((ULONG_PTR)(game + 256), neu, n) == 0);
+        VirtualFree(game, 0, MEM_RELEASE); HeapFree(GetProcessHeap(), 0, old); HeapFree(GetProcessHeap(), 0, neu);
+    }
+
     /* a plate taken off: PlateHide.csv's vertices pulled into one point, nothing else touched */
     {
         unsigned char model[256];
@@ -376,8 +399,8 @@ int main(int argc, char **argv)
         memset(&g_pl, 0, sizeof g_pl);
         g_pl_remote = 1;
         lstrcpyA(g_pl.load[0].code, "0ab"); lstrcpyA(g_pl.load[0].car, "alf_4c_14"); g_pl.nload = 1;
-        tx = pl_text_for(fields);
-        assert(tx == 0 && !strcmp(g_pl.text[0].code, "00") && pl_text_for(fields) == 0);
+        tx = pl_text_for(4, fields);
+        assert(tx == 0 && !strcmp(g_pl.text[0].code, "00") && pl_text_for(4, fields) == 0 && pl_text_for(5, fields) == 1);   /* each player its own */
 #define LP L"S:\\az\\mods\\Forza Horizon 2\\LicencePlates\\media"
 #define WC L"S:\\az\\mods\\Forza Horizon 2\\Extra Options - Weather Control\\plugins\\EO_WeatherControl\\Media"
         g_pl_media[0] = 0;
@@ -404,7 +427,7 @@ int main(int argc, char **argv)
                !lstrcmpW(f.real, LP L"\\cars\\_library\\textures\\hzn\\hzn_us_nrml_sp.swatchbin"));
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_00.swatchbin", &f) == PL_TEXTURE && f.us == 0 && f.k == 0);
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_sp.swatchbin", &f) == PL_NONE);       /* the plugin's own */
-        assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_01.swatchbin", &f) == PL_NONE);       /* no such text */
+        assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_09.swatchbin", &f) == PL_NONE);       /* no such text */
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2.swatchbin", &f) == PL_NONE);
         g_pl_remote = 0;
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_00.swatchbin", &f) == PL_NONE);       /* off: nothing is ours */
@@ -412,7 +435,7 @@ int main(int argc, char **argv)
         g_pl_media[0] = 0;
 #undef LP
 #undef WC
-        CloseHandle(g_pl.text[0].done[0]); CloseHandle(g_pl.text[0].done[1]);
+        CloseHandle(g_pl.text[0].done[0]); CloseHandle(g_pl.text[0].done[1]); CloseHandle(g_pl.text[1].done[0]); CloseHandle(g_pl.text[1].done[1]);
         memset(&g_pl, 0, sizeof g_pl);
     }
 
