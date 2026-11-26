@@ -50,10 +50,12 @@ typedef struct {
 } pl_load;
 typedef struct {
     unsigned char fields[MODS_PLATE_FIELDS];
+    unsigned char owner;                /* each player's own textures: a new plate is written over them in memory */
     char code[3];
     volatile LONG state[2];             /* EU, US: 0 not asked, 1 asked, 2 made, 3 failed */
     HANDLE done[2];
 } pl_text;
+static volatile LONG g_pl_live[256];    /* owner -> its plate text changed: its textures are rewritten in memory (the worker) */
 typedef struct { void *player; unsigned char owner; } pl_player;
 
 static SRWLOCK g_pl_lock = SRWLOCK_INIT;
@@ -250,13 +252,22 @@ static void plates_local(unsigned char out[MODS_PLATE], ULONGLONG now)
 /* The other players' plates from a v3 reply (the mod state worker). */
 static void plates_store(const mods_record *records, unsigned count, ULONGLONG now)
 {
-    unsigned k, i;
+    unsigned k, i, changed;
+    int wake = 0;
     AcquireSRWLockExclusive(&g_pl_lock);
     for (k = 0; k < count; k++) {
-        for (i = 0; i < MODS_PLATE; i++) g_pl.owner_plate[records[k].owner][i] = records[k].plate[i];
+        unsigned char *old = g_pl.owner_plate[records[k].owner];
+        const unsigned char *p = records[k].plate;
+        for (i = 1, changed = 0; i <= MODS_PLATE_FIELDS; i++) changed |= old[i] != p[i];
+        if (g_pl.owner_at[records[k].owner] && (old[0] & p[0] & MODS_PLATE_LOADED) && changed) {
+            InterlockedExchange(&g_pl_live[records[k].owner], 1);
+            wake = 1;
+        }
+        for (i = 0; i < MODS_PLATE; i++) old[i] = p[i];
         g_pl.owner_at[records[k].owner] = now;
     }
     ReleaseSRWLockExclusive(&g_pl_lock);
+    if (wake && g_pl_wake) SetEvent(g_pl_wake);
 }
 
 /* ---- PlateHide.csv: "rel;index offset;index count;start:count,...;position offset;lamp;shadow ranges" (its v3 header line) ---- */
@@ -393,13 +404,160 @@ static int pl_make(pl_text *t, int us)
     return ok;
 }
 
+/* ---- a new plate on a car already on the road ----
+ * Azimuth keeps a texture's data in ordinary memory and uploads what is written there (the plugin changes the player's own plate live the
+ * same way, its live_scan / live_apply): the old textures' data is found in memory by samples of it, and the blocks that differ are written. */
+#define PL_SWHDR 83u                    /* a swatchbin's header before its data */
+#define PL_LIVE_COPIES 4
+static DWORD g_pl_write_tls = TLS_OUT_OF_INDEXES;
+
+static LONG CALLBACK pl_live_veh(EXCEPTION_POINTERS *ep)
+{
+    DWORD old;
+    void *at;
+    if (g_pl_write_tls == TLS_OUT_OF_INDEXES || !TlsGetValue(g_pl_write_tls) || ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
+        return EXCEPTION_CONTINUE_SEARCH;
+    at = (void *)(ep->ExceptionRecord->ExceptionInformation[1] & ~(ULONG_PTR)4095);
+    return VirtualProtect(at, 4096, PAGE_READWRITE, &old) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+}
+
+/* 1 when at least 9 in 10 of the 64-byte blocks of [mem, mem+n) are `ref`'s. */
+static int pl_mostly(ULONG_PTR mem, const unsigned char *ref, SIZE_T n, unsigned char *tmp)
+{
+    SIZE_T got = 0, j, same = 0, all = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), (void *)mem, tmp, n, &got) || got != n) return 0;
+    for (j = 0; j < n; j += 64, all++) same += mem_equal(tmp + j, ref + j, n - j < 64 ? n - j : 64);
+    return same * 10 >= all * 9;
+}
+
+/* Where the game keeps `old` (n bytes of texture data): up to PL_LIVE_COPIES addresses. Our own buffers are skipped. */
+static unsigned pl_find_copies(const unsigned char *old, SIZE_T n, const unsigned char *mine, SIZE_T mine_n, ULONG_PTR out[PL_LIVE_COPIES])
+{
+    static const unsigned frac[12] = {2, 10, 20, 30, 40, 50, 60, 70, 80, 88, 94, 98};
+    SIZE_T off[12], i, j;
+    unsigned ns = 0, found = 0, s;
+    unsigned char *buf, *tmp;
+    MEMORY_BASIC_INFORMATION mb;
+    ULONG_PTR p;
+    for (s = 0; s < 12; s++) {          /* a block with many different bytes at each place, so it is not padding */
+        SIZE_T o0 = (n * frac[s] / 100) & ~(SIZE_T)63, best = o0, o;
+        int bd = -1;
+        for (o = o0; o + 64 <= n && o < o0 + 8192; o += 64) {
+            unsigned char seen[256];
+            int d = 0;
+            memset(seen, 0, sizeof seen);
+            for (j = 0; j < 64; j++) if (!seen[old[o + j]]) { seen[old[o + j]] = 1; d++; }
+            if (d > bd) { bd = d; best = o; }
+            if (d >= 40) break;
+        }
+        if (bd >= 24) off[ns++] = best;
+    }
+    if (!ns || !(buf = HeapAlloc(GetProcessHeap(), 0, (1 << 20) + 4096))) return 0;
+    tmp = buf + (1 << 20);
+    for (p = 0x10000; found < PL_LIVE_COPIES && p < 0x7ffffffff000ull && VirtualQuery((void *)p, &mb, sizeof mb); p = (ULONG_PTR)mb.BaseAddress + mb.RegionSize) {
+        DWORD pr = mb.Protect & 0xff;
+        ULONG_PTR b0 = (ULONG_PTR)mb.BaseAddress, e = b0 + mb.RegionSize, c;
+        if (mb.State != MEM_COMMIT || mb.Type == MEM_IMAGE || (mb.Protect & (PAGE_GUARD | PAGE_WRITECOMBINE)) ||
+            (pr != PAGE_READWRITE && pr != PAGE_READONLY && pr != PAGE_WRITECOPY && pr != PAGE_EXECUTE_READWRITE)) continue;
+        if ((b0 <= (ULONG_PTR)old && (ULONG_PTR)old < e) || (mine && b0 <= (ULONG_PTR)mine && (ULONG_PTR)mine < e) || (b0 <= (ULONG_PTR)buf && (ULONG_PTR)buf < e)) continue;
+        for (c = b0; c < e && found < PL_LIVE_COPIES; c += 1 << 20) {
+            SIZE_T want = e - c < (1 << 20) ? e - c : (1 << 20), got = 0;
+            if (!ReadProcessMemory(GetCurrentProcess(), (void *)c, buf, want, &got) || got < 64) break;
+            for (i = 0; i + 64 <= got && found < PL_LIVE_COPIES; i += 64)
+                for (s = 0; s < ns; s++) {
+                    ULONG_PTR at = c + i, base = at - off[s], k;
+                    unsigned f;
+                    int dup = 0, all = 1;
+                    if (*(const unsigned long long *)(buf + i) != *(const unsigned long long *)(old + off[s]) || !mem_equal(buf + i, old + off[s], 64) ||
+                        (base & 0xff)) continue;
+                    for (f = 0; f < found; f++) dup |= out[f] == base;
+                    if (dup) continue;
+                    for (k = 0; k < n && all; k += 4096) all = pl_mostly(base + k, old + k, n - k < 4096 ? n - k : 4096, tmp);
+                    (void)mine_n;
+                    if (all) out[found++] = base;
+                    break;
+                }
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    return found;
+}
+
+/* Writes the blocks of `now` that differ from what is at `at` (n bytes). -> blocks written. */
+static unsigned pl_write_blocks(ULONG_PTR at, const unsigned char *now, SIZE_T n)
+{
+    unsigned char cur[64];
+    SIZE_T j, m;
+    unsigned w = 0;
+    TlsSetValue(g_pl_write_tls, (void *)1);
+    for (j = 0; j < n; j += 64) {
+        m = n - j < 64 ? n - j : 64;
+        if (!read_game_memory((void *)(at + j), cur, m) || mem_equal(cur, now + j, m)) continue;
+        mem_copy((void *)(at + j), now + j, m);
+        w++;
+    }
+    TlsSetValue(g_pl_write_tls, NULL);
+    return w;
+}
+
+static int pl_make(pl_text *t, int us);
+
+/* The owner's plate text changed: each of its textures already made is made again for the new text and written over the old in memory. */
+static void pl_live_update(unsigned char owner)
+{
+    unsigned i, k, n;
+    int us;
+    unsigned char now[MODS_PLATE_FIELDS];
+    char shown[32];
+    AcquireSRWLockShared(&g_pl_lock);
+    for (k = 0; k < MODS_PLATE_FIELDS; k++) now[k] = g_pl.owner_plate[owner][1 + k];
+    n = g_pl.ntext;
+    ReleaseSRWLockShared(&g_pl_lock);
+    plates_text(now, shown);
+    for (i = 0; i < n; i++) {
+        pl_text *t = &g_pl.text[i];
+        if (t->owner != owner || mem_equal(t->fields, now, MODS_PLATE_FIELDS)) continue;
+        for (us = 0; us < 2; us++) {
+            unsigned char *old[3] = {NULL, NULL, NULL}, *neu[3] = {NULL, NULL, NULL};
+            DWORD on[3] = {0, 0, 0}, nn[3] = {0, 0, 0};
+            unsigned copies = 0, blocks = 0;
+            wchar_t path[MAX_PATH + 80];
+            if (t->state[us] != 2) continue;
+            for (k = 0; k < 3; k++) { pl_tex_path(t, us, k, path); old[k] = pl_read_file(path, &on[k]); }
+            AcquireSRWLockExclusive(&g_pl_lock);
+            mem_copy(t->fields, now, MODS_PLATE_FIELDS);
+            ReleaseSRWLockExclusive(&g_pl_lock);
+            if (pl_make(t, us))
+                for (k = 0; k < 3; k++) {
+                    ULONG_PTR at[PL_LIVE_COPIES];
+                    unsigned c, f;
+                    pl_tex_path(t, us, k, path);
+                    neu[k] = pl_read_file(path, &nn[k]);
+                    if (!old[k] || !neu[k] || on[k] != nn[k] || on[k] <= PL_SWHDR + 4096) continue;
+                    c = pl_find_copies(old[k] + PL_SWHDR, on[k] - PL_SWHDR, neu[k], nn[k], at);
+                    for (f = 0; f < c; f++) blocks += pl_write_blocks(at[f], neu[k] + PL_SWHDR, on[k] - PL_SWHDR);
+                    copies += c;
+                }
+            for (k = 0; k < 3; k++) { if (old[k]) HeapFree(GetProcessHeap(), 0, old[k]); if (neu[k]) HeapFree(GetProcessHeap(), 0, neu[k]); }
+            log_begin();
+            log_raw("plates: owner "); log_dec(owner); log_raw("'s new plate \""); log_raw(shown); log_raw(us ? "\" (US): " : "\" (EU): ");
+            log_dec(copies); log_raw(" texture copies found in memory, "); log_dec(blocks);
+            log_raw(copies ? " blocks written\n" : " blocks written (not found: it shows on that player's next car)\n");
+        }
+    }
+}
+
 static DWORD WINAPI pl_worker(void *unused)
 {
     (void)unused;
+    if (g_pl_write_tls == TLS_OUT_OF_INDEXES) g_pl_write_tls = TlsAlloc();
+    AddVectoredExceptionHandler(1, pl_live_veh);
     for (;;) {
         unsigned i;
         int us, did = 0;
         WaitForSingleObject(g_pl_wake, 1000);
+        for (i = 1; i < 255; i++)
+            if (InterlockedExchange(&g_pl_live[i], 0)) pl_live_update((unsigned char)i);
         for (i = 0; i < PL_TEXTS; i++)
             for (us = 0; us < 2; us++) {
                 pl_text *t;
@@ -416,18 +574,19 @@ static DWORD WINAPI pl_worker(void *unused)
     return 0;
 }
 
-/* The text of these fields (made the first time it is asked): its index, -1 when the table is full. */
-static int pl_text_for(const unsigned char fields[MODS_PLATE_FIELDS])
+/* The owner's textures with these fields (made the first time they are asked): the index, -1 when the table is full. */
+static int pl_text_for(unsigned char owner, const unsigned char fields[MODS_PLATE_FIELDS])
 {
     unsigned i, k;
     int found = -1;
     AcquireSRWLockExclusive(&g_pl_lock);
     for (i = 0; i < g_pl.ntext && found < 0; i++) {
         for (k = 0; k < MODS_PLATE_FIELDS && g_pl.text[i].fields[k] == fields[k]; k++) {}
-        if (k == MODS_PLATE_FIELDS) found = (int)i;
+        if (k == MODS_PLATE_FIELDS && g_pl.text[i].owner == owner) found = (int)i;
     }
     if (found < 0 && g_pl.ntext < PL_TEXTS && g_pl.ntext < PL_TEXT_CODES) {
         pl_text *t = &g_pl.text[g_pl.ntext];
+        t->owner = owner;
         for (k = 0; k < MODS_PLATE_FIELDS; k++) t->fields[k] = fields[k];
         t->code[0] = g_pl_b36[g_pl.ntext / 36 % 10]; t->code[1] = g_pl_b36[g_pl.ntext % 36]; t->code[2] = 0;
         t->state[0] = t->state[1] = 0;
@@ -708,7 +867,7 @@ static void pl_settle(pl_load *ld)
         if (have || GetTickCount64() - t0 >= PL_OWNER_WAIT_MS) break;
         Sleep(50);
     }
-    text = have && (p[0] & MODS_PLATE_LOADED) ? pl_text_for(p + 1) : -1;
+    text = have && (p[0] & MODS_PLATE_LOADED) ? pl_text_for(owner, p + 1) : -1;
     AcquireSRWLockExclusive(&g_pl_lock);
     if (!ld->plate_state) {
         mine = 1;
