@@ -399,8 +399,8 @@ int main(int argc, char **argv)
         memset(&g_pl, 0, sizeof g_pl);
         g_pl_remote = 1;
         lstrcpyA(g_pl.load[0].code, "0ab"); lstrcpyA(g_pl.load[0].car, "alf_4c_14"); g_pl.nload = 1;
-        tx = pl_text_for(4, fields);
-        assert(tx == 0 && !strcmp(g_pl.text[0].code, "00") && pl_text_for(4, fields) == 0 && pl_text_for(5, fields) == 1);   /* each player its own */
+        tx = pl_text_for((void *)4, fields);
+        assert(tx == 0 && !strcmp(g_pl.text[0].code, "00") && pl_text_for((void *)4, fields) == 0 && pl_text_for((void *)5, fields) == 1);   /* each car its own */
 #define LP L"S:\\az\\mods\\Forza Horizon 2\\LicencePlates\\media"
 #define WC L"S:\\az\\mods\\Forza Horizon 2\\Extra Options - Weather Control\\plugins\\EO_WeatherControl\\Media"
         g_pl_media[0] = 0;

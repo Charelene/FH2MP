@@ -4,7 +4,7 @@
  * - This player's plate ([Plate] Text/Sticker/Hidden in PlateLight.ini) goes to the others in mod state v3 (mods_wire.h).
  * - Another player's car (type 3 at ForzaCar+0x4d08) gets its own plate, the way the mod gives the local car one: its scene's "\hzn\"
  *   becomes a load code, and the file hooks serve plate models, materials and textures made for its owner's text (pulled to a point when
- *   taken off, PlateHide.csv). Owner unknown, no mod there, or generation failed: HORIZON plate. A new plate shows on the owner's next car.
+ *   taken off, PlateHide.csv). Owner unknown, no mod there, or generation failed: HORIZON plate. A new plate is written over the old textures in memory (a plate taken off or put back shows on the next car).
  * FH2MP_NO_PLATES=1 turns other players' plates off. [C: the mod's source v1.0.0; G: not yet seen in a running game] */
 
 #define PL_GEN_RVA 0x251f0u             /* PlateLight.dll 1.0.0: bool pled_generate(const std::string &data, const std::string &text, const std::string out[3], std::string &err) */
@@ -50,12 +50,13 @@ typedef struct {
 } pl_load;
 typedef struct {
     unsigned char fields[MODS_PLATE_FIELDS];
-    unsigned char owner;                /* each player's own textures: a new plate is written over them in memory */
+    void *car;                          /* each car its own textures (owners are renumbered between worlds): a new plate is written over them */
     char code[3];
     volatile LONG state[2];             /* EU, US: 0 not asked, 1 asked, 2 made, 3 failed */
     HANDLE done[2];
 } pl_text;
-static volatile LONG g_pl_live[256];    /* owner -> its plate text changed: its textures are rewritten in memory (the worker) */
+static volatile LONG g_pl_live[256];    /* owner -> its plate text changed: wakes the worker's check of every car's textures */
+static unsigned char pl_owner_of(void *car);
 typedef struct { void *player; unsigned char owner; } pl_player;
 
 static SRWLOCK g_pl_lock = SRWLOCK_INIT;
@@ -502,21 +503,27 @@ static unsigned pl_write_blocks(ULONG_PTR at, const unsigned char *now, SIZE_T n
 
 static int pl_make(pl_text *t, int us);
 
-/* The owner's plate text changed: each of its textures already made is made again for the new text and written over the old in memory. */
-static void pl_live_update(unsigned char owner)
+/* Every car's textures against its owner's newest plate (its owner looked up now: owners are renumbered between worlds); textures already
+ * made for a text that is no longer its owner's are made again for the new text and written over the old in memory. */
+static void pl_live_reconcile(void)
 {
     unsigned i, k, n;
     int us;
-    unsigned char now[MODS_PLATE_FIELDS];
+    unsigned char now[MODS_PLATE_FIELDS], owner;
     char shown[32];
     AcquireSRWLockShared(&g_pl_lock);
-    for (k = 0; k < MODS_PLATE_FIELDS; k++) now[k] = g_pl.owner_plate[owner][1 + k];
     n = g_pl.ntext;
     ReleaseSRWLockShared(&g_pl_lock);
-    plates_text(now, shown);
     for (i = 0; i < n; i++) {
         pl_text *t = &g_pl.text[i];
-        if (t->owner != owner || mem_equal(t->fields, now, MODS_PLATE_FIELDS)) continue;
+        int fresh;
+        if (!t->car || (t->state[0] != 2 && t->state[1] != 2) || !(owner = pl_owner_of(t->car))) continue;
+        AcquireSRWLockShared(&g_pl_lock);
+        fresh = g_pl.owner_at[owner] && GetTickCount64() - g_pl.owner_at[owner] < 10000 && (g_pl.owner_plate[owner][0] & MODS_PLATE_LOADED);
+        for (k = 0; k < MODS_PLATE_FIELDS; k++) now[k] = g_pl.owner_plate[owner][1 + k];
+        ReleaseSRWLockShared(&g_pl_lock);
+        if (!fresh || mem_equal(t->fields, now, MODS_PLATE_FIELDS)) continue;
+        plates_text(now, shown);
         for (us = 0; us < 2; us++) {
             unsigned char *old[3] = {NULL, NULL, NULL}, *neu[3] = {NULL, NULL, NULL};
             DWORD on[3] = {0, 0, 0}, nn[3] = {0, 0, 0};
@@ -556,8 +563,12 @@ static DWORD WINAPI pl_worker(void *unused)
         unsigned i;
         int us, did = 0;
         WaitForSingleObject(g_pl_wake, 1000);
-        for (i = 1; i < 255; i++)
-            if (InterlockedExchange(&g_pl_live[i], 0)) pl_live_update((unsigned char)i);
+        {   /* a plate changed (a reply said so), else every 3 s */
+            static ULONGLONG last;
+            int any = 0;
+            for (i = 1; i < 255; i++) any |= InterlockedExchange(&g_pl_live[i], 0) != 0;
+            if (any || GetTickCount64() - last >= 3000) { last = GetTickCount64(); pl_live_reconcile(); }
+        }
         for (i = 0; i < PL_TEXTS; i++)
             for (us = 0; us < 2; us++) {
                 pl_text *t;
@@ -574,19 +585,19 @@ static DWORD WINAPI pl_worker(void *unused)
     return 0;
 }
 
-/* The owner's textures with these fields (made the first time they are asked): the index, -1 when the table is full. */
-static int pl_text_for(unsigned char owner, const unsigned char fields[MODS_PLATE_FIELDS])
+/* The car's textures with these fields (made the first time they are asked): the index, -1 when the table is full. */
+static int pl_text_for(void *car, const unsigned char fields[MODS_PLATE_FIELDS])
 {
     unsigned i, k;
     int found = -1;
     AcquireSRWLockExclusive(&g_pl_lock);
     for (i = 0; i < g_pl.ntext && found < 0; i++) {
         for (k = 0; k < MODS_PLATE_FIELDS && g_pl.text[i].fields[k] == fields[k]; k++) {}
-        if (k == MODS_PLATE_FIELDS && g_pl.text[i].owner == owner) found = (int)i;
+        if (k == MODS_PLATE_FIELDS && g_pl.text[i].car == car) found = (int)i;
     }
     if (found < 0 && g_pl.ntext < PL_TEXTS && g_pl.ntext < PL_TEXT_CODES) {
         pl_text *t = &g_pl.text[g_pl.ntext];
-        t->owner = owner;
+        t->car = car;
         for (k = 0; k < MODS_PLATE_FIELDS; k++) t->fields[k] = fields[k];
         t->code[0] = g_pl_b36[g_pl.ntext / 36 % 10]; t->code[1] = g_pl_b36[g_pl.ntext % 36]; t->code[2] = 0;
         t->state[0] = t->state[1] = 0;
@@ -867,7 +878,7 @@ static void pl_settle(pl_load *ld)
         if (have || GetTickCount64() - t0 >= PL_OWNER_WAIT_MS) break;
         Sleep(50);
     }
-    text = have && (p[0] & MODS_PLATE_LOADED) ? pl_text_for(owner, p + 1) : -1;
+    text = have && (p[0] & MODS_PLATE_LOADED) ? pl_text_for(ld->car_obj, p + 1) : -1;
     AcquireSRWLockExclusive(&g_pl_lock);
     if (!ld->plate_state) {
         mine = 1;
