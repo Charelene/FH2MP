@@ -1015,7 +1015,7 @@ static int pl_files_setup(void)
             InterlockedExchange(&state, 2);
             log_begin(); log_raw("plates: the file hooks could not be made: LicencePlates' own plate may keep the game loading\n");
         }
-    } else InterlockedExchange(&state, 2);
+    } else if (m) InterlockedExchange(&state, 2);   /* another build; not loaded yet: asked again later */
     ReleaseSRWLockExclusive(&once);
     return state == 1;
 }
@@ -1120,6 +1120,7 @@ static DWORD WINAPI pl_gate_thread(void *unused)
     ULONGLONG last;
     int i;
     (void)unused;
+    g_api->wait_for_code(0xFFFFFFFFu);   /* the platform mods hook the game once its code is ready, not before */
     g_api->wait_for_mods(0xFFFFFFFFu);
     for (i = 0; i < 400 && !g_pl_hooks_finished; i++) Sleep(50);   /* our own hooks first (the mod state worker); offline 20 s */
     pl_files_setup();   /* the plugin's own car files need them: offline too */
