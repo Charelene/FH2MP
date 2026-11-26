@@ -3240,6 +3240,7 @@ static void udp_ticket_send(fh_sock s, const void *bufs, DWORD cnt, const void *
 #include "nos_flames.inc"
 #include "ug_remote.inc"
 #include "lightbars.inc"
+#include "plates.inc"
 #include "race_wait.inc"
 #include "results_wait.inc"
 #include "event_fix.inc"
@@ -6692,6 +6693,7 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi *api)
             zipmanifest_check();
         }
     }
+    plates_gate_start();    /* now, offline too: LicencePlates' plugin hooks after the platform mods (plates.inc) */
 
     /* Solo play keeps the same XboxUserId/save, without session loading, network hooks or worker threads. */
     {
