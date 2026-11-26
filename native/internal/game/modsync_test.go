@@ -412,9 +412,9 @@ func TestModsReplyV2Vector(t *testing.T) {
 	checkVector(t, "mods_reply_v2.hex", signed(reply, modsVecKey))
 }
 
-// modsVecPlate is the plate "FH2MP" with the gold sticker in the last field: F H 2 M P, two spaces, {2}.
+// modsVecPlate is the plate "FH2MP" with the gold sticker in the last field (F H 2 M P, two spaces, {2}) on car 2145.
 func modsVecPlate() []byte {
-	return []byte{modsPlateLoaded, 6, 8, 29, 13, 16, 0, 0, 39, 0}
+	return []byte{modsPlateLoaded, 6, 8, 29, 13, 16, 0, 0, 39, 0, 0x61, 0x08}
 }
 
 func modsTestRequestV3(key, epoch []byte, xuid, seq uint64, car, nos, addons byte, ug, plate []byte) []byte {
@@ -435,12 +435,13 @@ func TestModsV3WireRules(t *testing.T) {
 	}{
 		{modsVecPlate(), true},
 		{make([]byte, modsPlate), true},
-		{[]byte{modsPlateLoaded | modsPlateRemoved, 8, 15, 18, 9, 26, 15, 14, 37, 0}, true},
-		{[]byte{modsPlateLoaded, 40, 0, 0, 0, 0, 0, 0, 0, 0}, false},
-		{[]byte{modsPlateLoaded, 1, 1, 1, 1, 1, 1, 1, 1, 1}, false},
-		{[]byte{0, 1, 0, 0, 0, 0, 0, 0, 0, 0}, false},
-		{[]byte{modsPlateRemoved, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false},
-		{[]byte{0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false},
+		{[]byte{modsPlateLoaded | modsPlateRemoved, 8, 15, 18, 9, 26, 15, 14, 37, 0, 0, 0}, true},
+		{[]byte{modsPlateLoaded, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false},
+		{[]byte{modsPlateLoaded, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0}, false},
+		{[]byte{0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false},
+		{[]byte{modsPlateRemoved, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false},
+		{[]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x61, 0x08}, false}, // a car without the mod
+		{[]byte{0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false},
 	}
 	for _, c := range cases {
 		if got := modsParse(modsTestRequestV3(modsVecKey, modsVecEpoch, modsVecXuid, 9, 6, 0, 0, ug, c.plate)); got != c.ok {
@@ -500,7 +501,7 @@ func TestModsV3CarriesThePlate(t *testing.T) {
 		t.Fatalf("v3 reply's plates by owner % x", got)
 	}
 	r.clk.t += 0.1
-	removed := []byte{modsPlateLoaded | modsPlateRemoved, 6, 8, 29, 13, 16, 0, 0, 39, 0}
+	removed := []byte{modsPlateLoaded | modsPlateRemoved, 6, 8, 29, 13, 16, 0, 0, 39, 0, 0x61, 0x08}
 	sendV3(0, 2, removed)
 	found := false
 	for _, l := range r.log {

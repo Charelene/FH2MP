@@ -25,8 +25,8 @@
 /* v3 (2026-11-25): the licence plate (LicencePlates 1.0.0 by Philipp55112) after the underglow state of a request (type 5) and of each record of
  * its reply (type 6): +0 flags (MODS_PLATE_LOADED: its plugin PlateLight.dll is loaded here; MODS_PLATE_REMOVED: the player took the plate off),
  * +1..+8 the plate's eight fields as the mod's editor numbers them (0 space, 1..26 A-Z, 27..36 0-9, 37..39 the blue, turquoise and gold
- * stickers), +9 reserved 0. A plate without the mod is all zero. */
-#define MODS_PLATE 10u
+ * stickers), +9 reserved 0, +10 the car model the player drives (Data_Car.Id, u16 LE, 0 not known). A plate without the mod is all zero. */
+#define MODS_PLATE 12u
 #define MODS_PLATE_LOADED 0x01u
 #define MODS_PLATE_REMOVED 0x02u
 #define MODS_PLATE_FIELDS 8u

@@ -47,9 +47,10 @@ const (
 	// v3 (type 5 request, type 6 reply; 2026-11-25): v2 plus the player's licence plate (LicencePlates 1.0.0 by Philipp55112), modsPlate bytes
 	// after the underglow state of a request and of each record. +0 flags (modsPlateLoaded: the mod's plugin is loaded; modsPlateRemoved: the
 	// player took the plate off), +1..+8 the plate's eight fields (0 space, 1..26 A-Z, 27..36 0-9, 37..39 the stickers blue, turquoise, gold),
-	// +9 reserved 0. A plate without the mod is all zero. A v3 reply goes only to a v3 request.
+	// +9 reserved 0, +10 the car model the player drives (Data_Car.Id, u16 LE, 0 not known: other games tell its car by it while it loads).
+	// A plate without the mod is all zero. A v3 reply goes only to a v3 request.
 	modsReqV3, modsReplyV3 = 5, 6
-	modsPlate              = 10
+	modsPlate              = 12
 	modsPlateLoaded        = 0x01
 	modsPlateRemoved       = 0x02
 	modsPlateFields        = 8

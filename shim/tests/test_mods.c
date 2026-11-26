@@ -193,7 +193,7 @@ int main(int argc, char **argv)
     }
     if (argc > 1 && !strcmp(argv[1], "--vector3")) {
         /* v3: NitroSystem with its switch, PoliceLightbars loaded (dark), the plate "FH2MP  {2}" (tests/vectors/mods_request_v3.hex) */
-        static const unsigned char plate[MODS_PLATE] = {MODS_PLATE_LOADED, 6, 8, 29, 13, 16, 0, 0, 39, 0};
+        static const unsigned char plate[MODS_PLATE] = {MODS_PLATE_LOADED, 6, 8, 29, 13, 16, 0, 0, 39, 0, 0x61, 0x08};
         unsigned len = mods_request_v(packet, g_ticket_key, g_xuid, 9, epoch, 6, MODS_NOS_SWITCH, MODS_ADDON_LIGHTBARS, ug, plate, MODS_V3);
         assert(len == MODS_REQUEST_V3);
         for (i = 0; i < len; i++) printf("%02x", packet[i]);
@@ -202,7 +202,7 @@ int main(int argc, char **argv)
     }
     if (argc > 2 && !strcmp(argv[1], "--reply3")) {
         /* the server's v3 reply (tests/vectors/mods_reply_v3.hex): owner 10, car 5 with that plate */
-        static const unsigned char plate[MODS_PLATE] = {MODS_PLATE_LOADED, 6, 8, 29, 13, 16, 0, 0, 39, 0};
+        static const unsigned char plate[MODS_PLATE] = {MODS_PLATE_LOADED, 6, 8, 29, 13, 16, 0, 0, 39, 0, 0x61, 0x08};
         unsigned char reply[MODS_LIMIT], bad[MODS_PLATE];
         n = read_hex(argv[2], reply, sizeof reply);
         assert(mods_response_v(reply, n, g_ticket_key, g_xuid, 9, 0, epoch, &server, out, &count, MODS_V3));
@@ -325,6 +325,24 @@ int main(int argc, char **argv)
         plates_text(p + 1, t); assert(!strcmp(t, "{1}XYZ{0}123") && mods_plate_valid(p));
         plates_parse(L"", 1, 0, p);
         plates_text(p + 1, t); assert(!strcmp(t, "       {1}"));
+    }
+
+    /* another player's car while it loads: its owner is the one player whose plate names its model; two such players, none */
+    {
+        static unsigned char car[0x200];
+        int model = 2145;
+        memset(&g_pl, 0, sizeof g_pl);
+        memcpy(car + PL_CAR_MODEL, &model, 4);
+        g_pl.owner_plate[3][0] = MODS_PLATE_LOADED; g_pl.owner_plate[3][10] = 0x61; g_pl.owner_plate[3][11] = 0x08; g_pl.owner_at[3] = GetTickCount64();
+        g_pl.owner_plate[5][0] = MODS_PLATE_LOADED; g_pl.owner_plate[5][10] = 0x62; g_pl.owner_plate[5][11] = 0x08; g_pl.owner_at[5] = GetTickCount64();
+        assert(pl_owner_by_model(car) == 3);
+        g_pl.owner_plate[5][10] = 0x61;
+        assert(pl_owner_by_model(car) == 0);                         /* two players in that model */
+        g_pl.owner_at[5] = GetTickCount64() - 20000;
+        assert(pl_owner_by_model(car) == 3);                         /* an old plate does not count */
+        g_pl.owner_plate[3][0] = 0;
+        assert(pl_owner_by_model(car) == 0);                         /* no LicencePlates there */
+        memset(&g_pl, 0, sizeof g_pl);
     }
 
     /* a plate taken off: PlateHide.csv's vertices pulled into one point, nothing else touched */

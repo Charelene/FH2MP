@@ -235,6 +235,16 @@ static void plates_local(unsigned char out[MODS_PLATE], ULONGLONG now)
         }
     }
     for (i = 0; i < MODS_PLATE; i++) out[i] = g_pl_local[i];
+    {   /* the model this player drives now, so other games tell this player's car by it while it loads */
+        void *car;
+        int model = 0;
+        AcquireSRWLockShared(&g_light_lock);
+        car = g_light.local_hint;
+        ReleaseSRWLockShared(&g_light_lock);
+        if (car && read_game_memory((unsigned char *)car + 0x118, &model, 4) && model > 0 && model <= 0xffff) {
+            out[10] = (unsigned char)model; out[11] = (unsigned char)(model >> 8);
+        }
+    }
 }
 
 /* The other players' plates from a v3 reply (the mod state worker). */
@@ -455,13 +465,73 @@ static unsigned char *pl_scene_pres(void)
     return NULL;
 }
 
-/* Another player's car whose presentation `pres` is: from the remote car table (with its owner), else a ForzaCar pointer in the presentation
- * whose type is another player's (owner 0: not told yet). NULL for any other car. */
+static unsigned char pl_owner_of(void *car);
+
+/* Other players' cars as ForzaCar::Update sees them (nos_flames.inc's hook), so a car is known before its owner's predictions map it. */
+#define PL_SEEN 32
+#define PL_CAR_MODEL 0x118u            /* ForzaCar: Data_Car.Id */
+static SRWLOCK g_pl_seen_lock = SRWLOCK_INIT;
+static struct { void *car; ULONGLONG at; } g_pl_seen[PL_SEEN];
+
+static void pl_note_car(void *car)
+{
+    int type = -1;
+    unsigned i, slot = PL_SEEN;
+    ULONGLONG now;
+    if (!g_pl_remote || !read_game_memory((unsigned char *)car + PL_CAR_TYPE, &type, 4) || type != PL_TYPE_REMOTE ||
+        !TryAcquireSRWLockExclusive(&g_pl_seen_lock)) return;
+    now = GetTickCount64();
+    for (i = 0; i < PL_SEEN; i++) {
+        if (g_pl_seen[i].car == car) { slot = i; break; }
+        if (slot == PL_SEEN && (!g_pl_seen[i].car || now - g_pl_seen[i].at > 60000)) slot = i;
+    }
+    if (slot < PL_SEEN) { g_pl_seen[slot].car = car; g_pl_seen[slot].at = now; }
+    ReleaseSRWLockExclusive(&g_pl_seen_lock);
+}
+
+/* 1 when the car's presentation is `pres`, straight or through its deferred presentation (as the plugin tells a scene's car). */
+static int pl_car_has_pres(void *car, unsigned char *pres)
+{
+    unsigned char *p = NULL, *vt = NULL, *q = NULL;
+    if (!read_game_memory((unsigned char *)car + CAR_PRES_OFFSET, &p, 8) || !p) return 0;
+    if (p == pres) return 1;
+    return read_game_memory(p, &vt, 8) && vt == g_pl_img + CAR_DEFERRED_PRES_VT && read_game_memory(p + 8, &q, 8) && q == pres;
+}
+
+/* The only other player whose newest plate (within 10 s) names this car's model; 0 when none or more than one does. */
+static unsigned char pl_owner_by_model(void *car)
+{
+    int model = 0;
+    unsigned k, found = 0;
+    ULONGLONG now = GetTickCount64();
+    if (!read_game_memory((unsigned char *)car + PL_CAR_MODEL, &model, 4) || model <= 0 || model > 0xffff) return 0;
+    AcquireSRWLockShared(&g_pl_lock);
+    for (k = 1; k < 255; k++) {
+        const unsigned char *p = g_pl.owner_plate[k];
+        if (!g_pl.owner_at[k] || now - g_pl.owner_at[k] > 10000 || !(p[0] & MODS_PLATE_LOADED) || (p[10] | p[11] << 8) != model) continue;
+        found = found ? 255 : k;
+    }
+    ReleaseSRWLockShared(&g_pl_lock);
+    return found == 255 ? 0 : (unsigned char)found;
+}
+
+/* Another player's car whose presentation `pres` is: from the remote car table (with its owner), the cars ForzaCar::Update showed, or a
+ * ForzaCar pointer in the presentation whose type is another player's (owner 0: not told yet). NULL for any other car. */
 static void *pl_remote_car(unsigned char *pres, unsigned char *owner)
 {
     unsigned i;
     void *car = NULL;
     *owner = 0;
+    AcquireSRWLockShared(&g_pl_seen_lock);
+    for (i = 0; i < PL_SEEN && !car; i++)
+        if (g_pl_seen[i].car && pl_car_has_pres(g_pl_seen[i].car, pres)) car = g_pl_seen[i].car;
+    ReleaseSRWLockShared(&g_pl_seen_lock);
+    if (car) {
+        int type = -1;
+        if (!read_game_memory((unsigned char *)car + PL_CAR_TYPE, &type, 4) || type != PL_TYPE_REMOTE) return NULL;
+        *owner = pl_owner_of(car);
+        return car;
+    }
     AcquireSRWLockShared(&g_light_lock);
     for (i = 0; i < 32 && !car; i++)
         if (g_light_cars[i].car && g_light_cars[i].owner && g_light_cars[i].owner < 255 && car_presentation(g_pl_img, g_light_cars[i].car) == pres) {
@@ -481,8 +551,8 @@ static void *pl_remote_car(unsigned char *pres, unsigned char *owner)
     return NULL;
 }
 
-/* The owner of a car whose owner was not told: the remote car table now, else the owner of its CPlayer (learned from the table: a player keeps
- * their CPlayer from car to car). 0 not known. */
+/* The owner of a car: the remote car table, else the owner of its CPlayer (learned from the table: a player keeps it from car to car), else
+ * the one player whose plate names its model. 0 not known. */
 static unsigned char pl_owner_of(void *car)
 {
     unsigned i;
@@ -504,11 +574,13 @@ static unsigned char pl_owner_of(void *car)
         }
     }
     ReleaseSRWLockShared(&g_light_lock);
-    if (owner || !player) return owner;
-    AcquireSRWLockShared(&g_pl_lock);
-    for (i = 0; i < g_pl.nplayers; i++) if (g_pl.players[i].player == player) owner = g_pl.players[i].owner;
-    ReleaseSRWLockShared(&g_pl_lock);
-    return owner;
+    if (owner) return owner;
+    if (player) {
+        AcquireSRWLockShared(&g_pl_lock);
+        for (i = 0; i < g_pl.nplayers; i++) if (g_pl.players[i].player == player) owner = g_pl.players[i].owner;
+        ReleaseSRWLockShared(&g_pl_lock);
+    }
+    return owner ? owner : pl_owner_by_model(car);
 }
 
 /* ---- the scene hooks ---- */
