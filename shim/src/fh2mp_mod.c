@@ -6693,7 +6693,6 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi *api)
             zipmanifest_check();
         }
     }
-    plates_gate_start();    /* now, offline too: LicencePlates' plugin hooks after the platform mods (plates.inc) */
 
     /* Solo play keeps the same XboxUserId/save, without session loading, network hooks or worker threads. */
     {
