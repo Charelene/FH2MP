@@ -563,11 +563,10 @@ static DWORD WINAPI pl_worker(void *unused)
         unsigned i;
         int us, did = 0;
         WaitForSingleObject(g_pl_wake, 1000);
-        {   /* a plate changed (a reply said so), else every 3 s */
-            static ULONGLONG last;
+        {   /* only when a reply brought a changed plate (an owner saved one in the garage, or owners were renumbered in a new world) */
             int any = 0;
             for (i = 1; i < 255; i++) any |= InterlockedExchange(&g_pl_live[i], 0) != 0;
-            if (any || GetTickCount64() - last >= 3000) { last = GetTickCount64(); pl_live_reconcile(); }
+            if (any) pl_live_reconcile();
         }
         for (i = 0; i < PL_TEXTS; i++)
             for (us = 0; us < 2; us++) {
