@@ -143,7 +143,41 @@ static int fake_add_row(void *collection, void *row)
     return g_row_count++;
 }
 
+static void fake_insert_row(void *collection, int index, void *row)
+{
+    int i;
+    CHECK(collection == (void *)g_rows);
+    InterlockedIncrement(&((struct object *)row)->count);
+    for (i = g_row_count; i > index; i--) g_rows[i] = g_rows[i - 1];
+    g_rows[index] = row;
+    g_row_count++;
+}
+
+static void *fake_row_at(void *collection, int index)
+{
+    CHECK(collection == (void *)g_rows && index >= 0 && index < g_row_count);
+    return g_rows[index];
+}
+
+static int fake_row_count(void *collection)
+{
+    CHECK(collection == (void *)g_rows);
+    return g_row_count;
+}
+
+static void fake_remove_row(void *collection, int index)
+{
+    struct object *row = g_rows[index];
+    int i;
+    CHECK(collection == (void *)g_rows && index >= 0 && index < g_row_count);
+    for (i = index; i < g_row_count - 1; i++) g_rows[i] = g_rows[i + 1];
+    g_row_count--;
+    evo_release(row);
+}
+
 static int evo_in_session(const unsigned char *img) { (void)img; return g_in_session; }
+static int g_lmp_shown_test;
+static void lmp_show(const lmp_t *t) { (void)t; g_lmp_shown_test++; }
 
 /* the game's setter of a row's SelectedIndex: the int is at +0x28 of the boxed value */
 static void *fake_selected(void *property, void *row, void *value)
@@ -204,10 +238,14 @@ static void wire(char **argv)
     for (i = 0; i < 32; i++) key[i] = (unsigned char)i;
     for (i = 0; i < 16; i++) epoch[i] = (unsigned char)(16 + i);
     n = read_hex(argv[1], want, sizeof want);
-    eo_request(got, key, 0x9000123456789ull, 9, epoch, 1);
+    eo_request(got, key, 0x9000123456789ull, 9, epoch, 1, 0);
     CHECK(n == EO_REQUEST && !memcmp(got, want, EO_REQUEST));
-    eo_request(got, key, 0x9000123456789ull, 9, epoch, 7);
+    eo_request(got, key, 0x9000123456789ull, 9, epoch, 7, 0);
     CHECK(got[52] == EO_NONE);                                             /* anything but 0 or 1 is said as "nothing" */
+    eo_request(got, key, 0x9000123456789ull, 9, epoch, 0, 1);
+    CHECK(got[52] == 0 && got[53] == 1);                                    /* the game type rides in byte 53 */
+    eo_request(got, key, 0x9000123456789ull, 9, epoch, 0, 9);
+    CHECK(got[53] == EO_NONE);
     n = read_hex(argv[2], reply, sizeof reply);
     CHECK(eo_response(reply, n, key, 0x9000123456789ull, 9, 8, epoch, &flags) && flags == 0);
     n = read_hex(argv[3], reply, sizeof reply);
@@ -231,6 +269,7 @@ int main(int argc, char **argv)
     struct object *row, *title, *list;
     int i;
 
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 5) { printf("usage: test.exe <request vector> <reply 0 vector> <reply 1 vector> <reply 2 vector>\n"); return 2; }
     wire(argv);
 
@@ -244,6 +283,10 @@ int main(int argc, char **argv)
     g_evo.insert = fake_insert;
     g_evo.make_row = fake_make_row;
     g_evo.add_row = fake_add_row;
+    g_evo.insert_row = fake_insert_row;
+    g_evo.row_count = fake_row_count;
+    g_evo.remove_row = fake_remove_row;
+    g_evo.row_at = fake_row_at;
     for (i = 0; i < 5; i++) g_evo.list_vtable[i] = &g_list_vt[i];
     g_evo.fn_vtable = &g_fn_vt;
     g_evo.notify = fake_notify;
@@ -356,6 +399,191 @@ int main(int argc, char **argv)
     CHECK(g_row_count == 1);
     drop_rows();
     CHECK(g_live_objects == 0 && g_live_strings == 0);
+
+    /* the Game Type row: only on a circuit race's screen (the builder's kind 0), above Modded cars, said to the server like it */
+    {
+        static unsigned char activation[0x800];
+        static int block[4];
+        void *weak[2] = {activation, block};
+        struct object *mode, *modded;
+        g_alloc_fails = 0;
+        memcpy(page + EVO_PAGE_EVENT, weak, sizeof weak);
+        block[2] = 1;                                                                   /* the control block's strong count */
+        *(int *)(activation + EVO_KIND) = 2;                                            /* point to point */
+        evo_builder_hook(page, NULL, NULL, NULL);
+        CHECK(g_row_count == 2 && g_evo_mode_row == NULL && strstr(g_log, "no Game Type row, it is not a circuit race (builder kind 2)") != NULL);
+        drop_rows();
+        *(int *)(activation + EVO_KIND) = 5;                                            /* the playground screen has its own Game Type row */
+        evo_builder_hook(page, NULL, NULL, NULL);
+        CHECK(g_row_count == 2 && g_evo_mode_row == NULL);
+        drop_rows();
+        *(int *)(activation + EVO_KIND) = 0;
+        *(int *)(activation + EVO_KIND_OTHER) = EVO_KIND_THREE_ROWS;                    /* the builder's other branch has no Laps */
+        evo_builder_hook(page, NULL, NULL, NULL);
+        CHECK(g_row_count == 2 && g_evo_mode_row == NULL);
+        drop_rows();
+        *(int *)(activation + EVO_KIND_OTHER) = 0;
+        block[2] = 0;                                                                   /* the activation is gone: nothing readable */
+        evo_builder_hook(page, NULL, NULL, NULL);
+        CHECK(g_row_count == 2 && g_evo_mode_row == NULL && strstr(g_log, "not readable") != NULL);
+        drop_rows();
+        block[2] = 1;
+        evo_builder_hook(page, NULL, NULL, NULL);                                       /* a circuit */
+        CHECK(g_row_count == 3 && !strcmp(g_rows[1]->text, "Car Class"));             /* Game Type goes on top, Modded cars at the end */
+        mode = g_rows[0];
+        modded = g_rows[2];
+        CHECK(g_evo_mode_row == mode && g_evo_row == modded && strstr(g_log, "a circuit race: the Game Type row") != NULL);
+        CHECK(mode->kind == K_ROW && mode->selected == 0 && mode->count == 1);
+        CHECK(!strcmp(((struct object *)mode->parts[0])->text, "Game Type") && !strcmp(((struct object *)modded->parts[0])->text, "Modded cars"));
+        list = mode->parts[1];
+        CHECK(list->n == 2 && !strcmp(((struct object *)list->parts[0])->text, "Normal Race") &&
+              !strcmp(((struct object *)list->parts[1])->text, "Last Man Standing") &&
+              ((struct object *)list->parts[1])->value == 1);
+        CHECK(g_live_strings == 0);
+        /* Normal Race to begin with, every time; a change of our row is said at once, the other row's change is not the game type */
+        CHECK(evo_mode_to_say(g_now) == 0 && evo_choice_to_say(g_now) == 0);
+        InterlockedExchange(&g_evo_send_now, 0);
+        set_row(mode, 1);
+        CHECK(evo_mode_to_say(g_now) == 1 && evo_choice_to_say(g_now) == 0 && g_evo_send_now);
+        InterlockedExchange(&g_evo_send_now, 0);
+        set_row(modded, 1);
+        CHECK(evo_mode_to_say(g_now) == 1 && evo_choice_to_say(g_now) == 1);
+        set_row(mode, 0);
+        CHECK(evo_mode_to_say(g_now) == 0);
+        set_row(g_rows[1], 1);
+        CHECK(evo_mode_to_say(g_now) == 0);                                              /* the game's own row is nobody's business */
+        set_row(mode, 1);
+        /* the leader starts the event: the choice is said for a while after, then no more; a new screen starts at Normal Race */
+        mode->fn.fn(NULL, 1);
+        modded->fn.fn(NULL, 0);
+        CHECK(g_evo_mode_row == NULL && strstr(g_log, "started an event as Last Man Standing (#1)") != NULL);
+        CHECK(evo_mode_to_say(g_now) == 1 && evo_mode_to_say(g_now + EVO_SAY_MS) == 1 && evo_mode_to_say(g_now + EVO_SAY_MS + 1) == EO_NONE);
+        mode->fn.fn(NULL, 0);
+        CHECK(evo_mode_to_say(g_now) == 0 && strstr(g_log, "started an event as a normal race (#2)") != NULL);
+        drop_rows();
+        evo_builder_hook(page, NULL, NULL, NULL);
+        CHECK(g_row_count == 3 && evo_mode_to_say(g_now) == 0);
+        drop_rows();
+        memset(page + EVO_PAGE_EVENT, 0, sizeof weak);
+        CHECK(g_live_objects == 0 && g_live_strings == 0);
+    }
+
+    /* a Last Man Standing pop-up (type 3): parsed only when it is this player's, signed, and recent; each id shown once */
+    {
+        unsigned char key[32], epoch[16], pkt[LMP_SIZE];
+        unsigned i;
+        lmp_t t;
+        for (i = 0; i < 32; i++) key[i] = (unsigned char)i;
+        for (i = 0; i < 16; i++) epoch[i] = (unsigned char)(16 + i);
+        memset(pkt, 0, sizeof pkt);
+        for (i = 0; i < 19; i++) pkt[i] = eo_header[i];
+        pkt[9] = (unsigned char)(LMP_SIZE & 255); pkt[10] = (unsigned char)(LMP_SIZE >> 8); pkt[19] = 3;
+        light_put64(pkt + 20, 0x9000123456789ull); light_put64(pkt + 28, 7);
+        for (i = 0; i < 16; i++) pkt[36 + i] = epoch[i];
+        pkt[52] = 5; pkt[56] = 2; pkt[57] = 0; pkt[58] = 10; pkt[59] = 10;
+        memcpy(pkt + 60, "Eliminated", 10); memcpy(pkt + 88, "Fox is out", 10);
+        hmac_sha256(key, 32, pkt, LMP_BASE, pkt + LMP_BASE);
+        CHECK(lmp_parse(pkt, LMP_SIZE, key, 0x9000123456789ull, 9, epoch, &t) && t.id == 5 && t.kind == 2 && !strcmp(t.title, "Eliminated") && !strcmp(t.sub, "Fox is out"));
+        CHECK(!lmp_parse(pkt, LMP_SIZE, key, 0x9000123456788ull, 9, epoch, &t));       /* another player's */
+        CHECK(!lmp_parse(pkt, LMP_SIZE, key, 0x9000123456789ull, 6, epoch, &t));       /* a sequence number never asked */
+        CHECK(!lmp_parse(pkt, LMP_SIZE, key, 0x9000123456789ull, 100, epoch, &t));     /* too old */
+        pkt[60] ^= 1;
+        CHECK(!lmp_parse(pkt, LMP_SIZE, key, 0x9000123456789ull, 9, epoch, &t));       /* changed on the way */
+        pkt[60] ^= 1;
+        pkt[19] = 2;
+        CHECK(!lmp_parse(pkt, LMP_SIZE, key, 0x9000123456789ull, 9, epoch, &t));       /* not a pop-up */
+        pkt[19] = 3;
+        g_lmp_shown_test = 0;
+        lmp_on(&t);
+        lmp_on(&t);                                                                    /* the server repeats it: shown once */
+        CHECK(g_lmp_shown_test == 1);
+        t.id = 6;
+        lmp_on(&t);
+        CHECK(g_lmp_shown_test == 2);
+    }
+
+    /* the state datagram (type 4): the same length as a reply, parsed only when it is this player's, signed and recent */
+    {
+        unsigned char key[32], epoch[16], pkt[EO_REQUEST];
+        unsigned i;
+        lms_state_t s;
+        for (i = 0; i < 32; i++) key[i] = (unsigned char)i;
+        for (i = 0; i < 16; i++) epoch[i] = (unsigned char)(16 + i);
+        memset(pkt, 0, sizeof pkt);
+        for (i = 0; i < 19; i++) pkt[i] = eo_header[i];
+        pkt[9] = EO_REQUEST; pkt[19] = 4;
+        light_put64(pkt + 20, 0x9000123456789ull); light_put64(pkt + 28, 7);
+        for (i = 0; i < 16; i++) pkt[36 + i] = epoch[i];
+        pkt[52] = 2; pkt[53] = 2; pkt[54] = 4; pkt[55] = 4; pkt[56] = 0x2c; pkt[57] = 0x01;   /* cycle, last, 4th of 4, 30.0 s */
+        hmac_sha256(key, 32, pkt, EO_BASE, pkt + EO_BASE);
+        CHECK(lms_state_parse(pkt, EO_REQUEST, key, 0x9000123456789ull, 9, epoch, &s) && s.phase == 2 && s.flags == 2 && s.place == 4 && s.in == 4 && s.tenths == 300);
+        CHECK(!lms_state_parse(pkt, EO_REQUEST, key, 0x9000123456788ull, 9, epoch, &s));      /* another player's */
+        CHECK(!lms_state_parse(pkt, EO_REQUEST, key, 0x9000123456789ull, 100, epoch, &s));    /* too old */
+        pkt[54] ^= 1;
+        CHECK(!lms_state_parse(pkt, EO_REQUEST, key, 0x9000123456789ull, 9, epoch, &s));      /* changed on the way */
+        pkt[54] ^= 1;
+        pkt[19] = 2;
+        CHECK(!lms_state_parse(pkt, EO_REQUEST, key, 0x9000123456789ull, 9, epoch, &s));      /* a reply is not a state */
+        pkt[19] = 4;
+        {
+            unsigned char flags = 0;
+            CHECK(!eo_response(pkt, EO_REQUEST, key, 0x9000123456789ull, 9, 0, epoch, &flags));   /* and a state is not a reply */
+        }
+    }
+
+    /* what the HUD says in each phase */
+    {
+        lmh_view_t v;
+        lms_state_t warm = {1, 0, 3, 5, 0}, cycle = {2, 0, 2, 5, 300}, last = {2, 2, 5, 5, 85}, out = {2, 1, 5, 4, 120}, duel = {3, 0, 1, 2, 0}, over = {4, 0, 1, 2, 0};
+        lmh_view(&warm, 0, &v);
+        CHECK(v.shown && !strcmp(v.t0, "WARMUP LAP") && !v.ring);
+        lmh_view(&cycle, 0, &v);
+        CHECK(v.shown && !strcmp(v.t0, "0:30") && !v.ring);
+        lmh_view(&cycle, 1200, &v);                                            /* the countdown runs on from when the state came */
+        CHECK(!strcmp(v.t0, "0:29"));
+        lmh_view(&last, 0, &v);                                                /* last place, 8.5 s left: the ring is up */
+        CHECK(!strcmp(v.t0, "0:09") && v.ring && !strcmp(v.big, "8.5"));
+        last.tenths = 20; lmh_view(&last, 2000, &v);                                /* nothing left: no ring at 0 */
+        CHECK(!strcmp(v.t0, "0:00") && !v.ring);
+        last.tenths = 250;
+        lmh_view(&last, 0, &v);                                                /* last but with 25 s to go: no ring yet */
+        CHECK(v.ring == 0 && !strcmp(v.t0, "0:25"));
+        lmh_view(&out, 0, &v);
+        CHECK(!strcmp(v.t0, "ELIMINATED") && !v.ring);
+        lmh_view(&duel, 0, &v);
+        CHECK(v.shown && !v.t0[0]);                                                /* the final lap says nothing */
+        lmh_view(&over, 0, &v);
+        CHECK(v.shown && !v.t0[0]);
+        lmh_view(&cycle, LMH_SILENT_MS + 1, &v);                               /* silence: nothing shown */
+        CHECK(!v.shown);
+        lmh_view(NULL, 0, &v);
+        CHECK(!v.shown);
+    }
+
+    {   /* Last Man Standing picked: Teams (index 2) and Laps (index 6) go off a screen of the 8 expected rows, and nothing is taken off any other */
+        static const char *const names[8] = {"Game Type", "Car Class", "Teams", "Weather", "Time of Day", "Collisions", "Laps", "Modded cars"};
+        int i;
+        g_row_count = 0;
+        for (i = 0; i < 8; i++) {
+            struct object *r = new_object(K_ROW);
+            strcpy(r->text, names[i]);
+            r->count = 2;                       /* the collection's and a spare: the fake release drops one */
+            g_rows[g_row_count++] = r;
+        }
+        g_evo_collection = (void *)g_rows;
+        InterlockedExchange(&g_evo_hidden, 0);
+        evo_hide_rows();
+        CHECK(g_row_count == 6 && !strcmp(g_rows[0]->text, "Game Type") && !strcmp(g_rows[1]->text, "Car Class") && !strcmp(g_rows[2]->text, "Weather") &&
+              !strcmp(g_rows[3]->text, "Time of Day") && !strcmp(g_rows[4]->text, "Collisions") && !strcmp(g_rows[5]->text, "Modded cars"));
+        evo_hide_rows();                        /* once */
+        CHECK(g_row_count == 6);
+        InterlockedExchange(&g_evo_hidden, 0);
+        evo_hide_rows();                        /* 6 rows are not the 8 expected: left alone */
+        CHECK(g_row_count == 6 && strstr(g_log, "has 6 rows, not the 8") != NULL);
+        InterlockedExchange(&g_evo_hidden, 1);               /* Normal Race again: the two rows come back where they were */
+        evo_show_rows();
+        CHECK(g_row_count == 8 && !strcmp(g_rows[2]->text, "Teams") && !strcmp(g_rows[6]->text, "Laps") && !strcmp(g_rows[7]->text, "Modded cars") && !strcmp(g_rows[1]->text, "Car Class"));
+    }
 
     printf(failed ? "event options: %d check(s) FAILED\n" : "event options: all checks passed\n", failed);
     return failed != 0;

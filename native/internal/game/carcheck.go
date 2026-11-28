@@ -438,6 +438,7 @@ func (w *World) lightbarHood(peer *Peer, words []uint32, car int64) (int, uint32
 
 func (w *World) CheckParts(peer *Peer, size int, payload bits.Int, oid int) (bool, bool, int, bits.Int) {
 	w.standinApplied = false
+	w.addonReal = nil
 	w.addonApplied = false
 	if PartPolicy == "off" {
 		return false, false, size, payload
@@ -499,6 +500,7 @@ func (w *World) CheckParts(peer *Peer, size int, payload bits.Int, oid int) (boo
 				peer.Addr.Port, peer.Owner, peer.Xuid, m.Uint64(), car, words[2])
 			return true, true, size, payload
 		}
+		lbSlot, lbOrig, origPayload := -1, uint32(0), payload
 		if hood, stock, ok := w.lightbarHood(peer, words, car); ok {
 			// PoliceLightbars' roof lightbar (a Hood upgrade) on a player whose game has the add-on: the others who have it get the setup as
 			// sent (objhandle's real version, RealCarsFor), everyone else the car's stock hood, which their games can draw. The owner keeps theirs.
@@ -506,6 +508,7 @@ func (w *World) CheckParts(peer *Peer, size int, payload bits.Int, oid int) (boo
 			fixed[hood] = stock
 			if v, err := playersetup.PartsValue(fixed); err == nil {
 				w.addonApplied = true
+				lbSlot, lbOrig = hood, words[hood]
 				words = fixed
 				payload = parts.WriteParts(payload, decoded[playersetup.Parts].Offset, words)
 				values[playersetup.Parts] = v
@@ -519,6 +522,34 @@ func (w *World) CheckParts(peer *Peer, size int, payload bits.Int, oid int) (boo
 			return true, true, size, payload
 		}
 		errs := parts.IntegrityErrors(tables, words)
+		if PartPolicy == "event" && len(errs) > 0 {
+			if !w.inEventScope(peer) {
+				w.noteOutsideEvent(peer, car, errs)
+				errs = nil
+			} else {
+				if fixed, ok := w.eventSlotRepair(peer, car, words, errs); ok {
+					w.addonApplied = false
+					if v, err := playersetup.PartsValue(fixed); err == nil {
+						repair = map[int]bits.Int{playersetup.Parts: v}
+						owner := repair
+						if lbSlot >= 0 { // PoliceLightbars' hood stays in the event: the owner and the others who have the add-on keep it, the rest get the stock hood
+							real := append([]uint32(nil), fixed...)
+							real[lbSlot] = lbOrig
+							if rv, err := playersetup.PartsValue(real); err == nil {
+								w.addonApplied = true
+								w.addonReal = &relayVariant{size, parts.WriteParts(origPayload, decoded[playersetup.Parts].Offset, real)}
+								owner = map[int]bits.Int{playersetup.Parts: rv}
+							}
+						}
+						values[playersetup.Parts] = v
+						w.CorrectOwnerSetup(peer, oid, owner)
+						size, payload, _ = encodeValues(values)
+						return true, peer.KickReason != nil, size, payload
+					}
+				}
+				return true, true, size, payload
+			}
+		}
 		if len(errs) > 0 {
 			// other foreign parts: nobody gets the setup as sent (the real version would carry them too); the lightbar goes with the repair
 			w.addonApplied = false
@@ -1129,4 +1160,75 @@ func (w *World) standinFor(peer *Peer, car int64) int64 {
 		}
 	}
 	return StandinCar
+}
+
+// inEventScope: the player races in an event that takes no modded cars: a participant of the world's running event while its leader did not pick Allowed
+// on the Modded cars row in Free Roam, or anyone in a Road Trip (one long event, no such row). Part policy "event" repairs only there.
+func (w *World) inEventScope(peer *Peer) bool {
+	if w.Roadtrip {
+		return true
+	}
+	if w.ModdedCars {
+		return false
+	}
+	ev := w.Event
+	if ev == nil || ev.Over {
+		return false
+	}
+	for _, q := range ev.People {
+		if q == peer {
+			return true
+		}
+	}
+	return false
+}
+
+// noteOutsideEvent logs, at most once a minute for a car, that a setup with parts the catalog does not know was left as the game made it (policy event).
+func (w *World) noteOutsideEvent(peer *Peer, car int64, errs []parts.IntegrityError) {
+	var rows []string
+	for i, e := range errs {
+		if i >= 4 {
+			break
+		}
+		rows = append(rows, fmt.Sprintf("slot %d = %d: %s", e.Slot, e.Word, e.Text))
+	}
+	w.LogEvery([2]any{"event-parts-free", [2]int64{int64(peer.Owner), car}}, 60.0,
+		fmt.Sprintf("PART CHECK (event): owner %d xuid %#x car %d: %s; not in an event, so the setup stays as the game made it", peer.Owner, peer.Xuid, car, strings.Join(rows, "; ")), diag.Info)
+}
+
+// eventSlotRepair (policy event, inside an event): each offending slot goes back to the car's stock part; every other slot, the wheels, the tune and the class
+// and PI stay as the game and the shim wrote them. When that leaves the setup invalid (a part that belongs together with another) the whole part list is the
+// car's stock list. ok is false when the catalog has no stock list for the car.
+func (w *World) eventSlotRepair(peer *Peer, car int64, words []uint32, errs []parts.IntegrityError) ([]uint32, bool) {
+	t := w.cat().Parts
+	stock, ok := parts.StockList(t, car)
+	if !ok || len(parts.IntegrityErrors(t, stock)) > 0 {
+		w.LogEvery([2]any{"no-stock", car}, 60.0, fmt.Sprintf("PART CHECK (event): cannot repair car %d (owner %d xuid %#x): the catalog has no usable stock part list for it; the object is withheld",
+			car, peer.Owner, peer.Xuid), diag.Warn)
+		return nil, false
+	}
+	fixed := append([]uint32(nil), words...)
+	whole := false
+	var rows []string
+	for i, e := range errs {
+		if e.Slot < 0 || e.Slot >= len(fixed) || e.Slot >= len(stock) {
+			whole = true
+			break
+		}
+		fixed[e.Slot] = stock[e.Slot]
+		if i < 6 {
+			rows = append(rows, fmt.Sprintf("slot %d %d -> %d (%s)", e.Slot, e.Word, stock[e.Slot], e.Text))
+		}
+	}
+	if whole || len(parts.IntegrityErrors(t, fixed)) > 0 {
+		fixed = append([]uint32(nil), stock...)
+		rows = append(rows, "the whole part list")
+	}
+	key := fmt.Sprint(words, "event")
+	if peer.PartLogged != key {
+		peer.PartLogged = key
+		w.Logf("PART CHECK (event): owner %d xuid %#x car %d in the event: reset to stock: %s", peer.Owner, peer.Xuid, car, strings.Join(rows, "; "))
+		w.note("parts", peer.Owner, fmt.Sprintf("car %d: offending parts reset for the event", car))
+	}
+	return fixed, true
 }

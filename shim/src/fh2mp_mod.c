@@ -3240,6 +3240,7 @@ static void udp_ticket_send(fh_sock s, const void *bufs, DWORD cnt, const void *
 #include "nos_flames.inc"
 #include "ug_remote.inc"
 #include "lightbars.inc"
+#include "plates.inc"
 #include "race_wait.inc"
 #include "results_wait.inc"
 #include "event_fix.inc"
@@ -5920,6 +5921,14 @@ static DWORD WINAPI late_init(LPVOID unused)
             if (GetEnvironmentVariableW(L"FH2MP_NO_EVENTOPTS", env, 8) == 0 && patch_event_options()) {
                 start_eventopts();   /* the row is only added while the server answers */
             }
+            if (GetEnvironmentVariableW(L"FH2MP_NO_LMSLAPS", env, 8) == 0) {
+                patch_lms_laps();
+                patch_lms_counter();   /* the game's own lap counter says the mode's line, in its own place and font (lms_laps.inc) */
+                /* the game's "RACE ENDS IN" countdown: the getter says 0 during the mode; off until its look is checked in a game (FH2MP_LMS_HIDE_COUNTER=1) */
+                if (GetEnvironmentVariableW(L"FH2MP_LMS_HIDE_COUNTER", env, 8) != 0) {
+                    patch_lms_countdown();
+                }
+            }
             if (GetEnvironmentVariableW(L"FH2MP_NO_TUNEGATE", env, 8) == 0) {
                 patch_tune_gate();
             }
@@ -6666,6 +6675,10 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi *api)
         return 1;
     }
     g_api = api;
+    if (api->api_version >= 10 && api->ui_uses) {
+        api->ui_uses(g_mod, FH2_UI_USES_TOASTS);    /* Last Man Standing pop-ups (event_options.inc): the platform hooks the game's notification only for a mod that says so, here */
+    }
+    lmh_init();                              /* Last Man Standing's HUD layer: only fh2mod_init may add one (lms_hud.inc) */
     if (lstrlenW(api->azimuth_dir) >= MAX_PATH - 32) {
         api->log(g_mod, "the Azimuth folder path is too long for FH2MP's files; FH2MP does nothing");
         return 1;

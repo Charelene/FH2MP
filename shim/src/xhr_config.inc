@@ -83,3 +83,26 @@ static void xhr_load_cfg(void)
         }
     }
 }
+
+/* The dev servers: dev-api.forza.scuffed.af (the launcher's --dev) or a host on the dev LSP's own port 5180 (the test rigs). Anything else, the
+ * default included, is prod. Used for what only the dev servers may have (autodrive_rule.inc). */
+static int lsp_endpoint_is_dev(const wchar_t *host, unsigned port)
+{
+    static const wchar_t prefix[] = L"dev-api.";
+    unsigned i;
+    if (port == 5180) {
+        return 1;
+    }
+    for (i = 0; prefix[i]; i++) {
+        if (host[i] != prefix[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int lsp_is_dev(void)
+{
+    xhr_load_cfg();
+    return lsp_endpoint_is_dev(g_lsp_host, g_lsp_port);
+}

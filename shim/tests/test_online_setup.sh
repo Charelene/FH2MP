@@ -154,6 +154,7 @@ int main(void)
         fake_hr = (int)0x800704CF;
         CHECK(qos_measure(&res, 8, 1000, 200) == &res && res == 0 && g_qos_measure_fixed == 2);
         CHECK(fake_measure_calls == 4);
+        CHECK(g_qos_measure_calls == 4); /* every measurement is counted (and the first 12 written with their hr), not only the unreachable ones */
     }
 
     /* the web transport watch: hooked only on the expected code; a call before the logon is counted (Live ones apart) and passed on */
