@@ -420,7 +420,11 @@ func (h *Hub) ControlText(text string, replyTo *Addr) {
 				keys = map[string]float64{}
 				h.Keys[xuid] = keys
 			}
-			if _, has := keys[string(key)]; len(keys) < 16 || has {
+			_, has := keys[string(key)]
+			if !has && len(keys) >= 16 {
+				h.dropIdleKey(xuid, keys) // a sign-in loop (Encore 2.1.0-2.1.4) leaves a key per replaced session
+			}
+			if len(keys) < 16 || has {
 				keys[string(key)] = until
 			} else {
 				h.ctlIgnored(parts, fmt.Sprintf("ticket key of %#x not stored: the account already has %d live sessions (limit 16), tickets of this one are refused", xuid, len(keys)))
@@ -1342,12 +1346,40 @@ func (h *Hub) openWorldFor(lobbyType int, playerID uint64, addr *Addr) *World {
 	return h.WorldFor(lobbyType, fmt.Sprintf("auto%d", h.autoWorlds))
 }
 
+// dropIdleKey removes the account's key that expires first among those no live game connection is bound to; none goes when every key has one.
+func (h *Hub) dropIdleKey(xuid uint64, keys map[string]float64) {
+	live := map[string]bool{}
+	for addr, b := range h.Bound {
+		if b.xuid == xuid && h.Route.Has(addr) {
+			live[b.key] = true
+		}
+	}
+	idle, first := "", 0.0
+	for k, until := range keys {
+		if !live[k] && (idle == "" || until < first) {
+			idle, first = k, until
+		}
+	}
+	if idle != "" {
+		delete(keys, idle)
+	}
+}
+
 // Sweep expires tickets, sign-ins and nonces and closes empty worlds (once a second).
 func (h *Hub) Sweep() {
 	now := h.Clk.Mono()
 	for x, e := range h.Authed {
 		if e.until < now {
 			delete(h.Authed, x)
+		}
+	}
+	// a key stays valid while its game connection is up: the LSP renews keys only on signed-in requests, and Free Roam can go 10 min
+	// without one (prod 2026-11-27: lights, horn and mods refused for the last 48 min of a 64 min session); a sign-out deletes the key
+	for addr, b := range h.Bound {
+		if keys := h.Keys[b.xuid]; keys != nil && h.Route.Has(addr) {
+			if until, ok := keys[b.key]; ok && until < now+AuthTTLSeconds {
+				keys[b.key] = now + AuthTTLSeconds
+			}
 		}
 	}
 	for x, keys := range h.Keys {
