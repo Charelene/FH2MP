@@ -5,9 +5,9 @@ import (
 	"sort"
 	"testing"
 
-	"fh2mp/internal/bits"
 	"fh2mp/internal/parts"
 	"fh2mp/internal/playersetup"
+	"github.com/Charelene/encore-paddock/bits"
 )
 
 // Part policy "event": outside an event a setup with a part the catalog does not know goes on as the game made it (wheels, class, PI, tune all stay);

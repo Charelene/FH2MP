@@ -5,8 +5,8 @@ import (
 	"math"
 	"sort"
 
-	"fh2mp/internal/bits"
 	"fh2mp/internal/gameopts"
+	"github.com/Charelene/encore-paddock/bits"
 )
 
 // Last Man Standing, run by the server on a normal laps race (the game's own cut Elimination end condition ranks the cars per client and
