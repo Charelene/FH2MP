@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -210,6 +211,57 @@ func modsRecords(reply []byte) [][]byte {
 		out = append(out, reply[modsHead+modsRecord*k:modsHead+modsRecord*(k+1)])
 	}
 	return out
+}
+
+// Prod 2026-11-27 (xuid 0x90000bd3d29d0): a player stayed 64 min in Free Roam without a signed-in LSP request after the first 10 min; the
+// ticket key lapsed and lights, horn and mod sync were refused while the game connection lived. A key bound to a live connection stays valid;
+// one whose connection ended lapses as before.
+func TestATicketKeyLivesWithItsConnection(t *testing.T) {
+	r := newModsRig(t, 2, false)
+	for i := range r.peers {
+		r.hub.Keys[r.peers[i].Xuid][string(r.keys[i])] = r.clk.t + AuthTTLSeconds
+	}
+	r.hub.Route.Delete(r.peers[1].Addr) // player 2's connection ended
+	for step := 0; step < 64; step++ {
+		r.clk.t += 60
+		r.hub.Sweep()
+	}
+	if r.send(0, 1, modsNosSwitch, make([]byte, modsUG)) == nil {
+		t.Fatal("a connected player's key lapsed after 64 min without a sign-in renewal")
+	}
+	if _, ok := r.hub.Keys[r.peers[1].Xuid][string(r.keys[1])]; ok {
+		t.Fatal("the key of an ended connection was kept alive")
+	}
+}
+
+// Prod 2026-11-26 (xuid 0x9000045fd30f9, Encore 2.1.0): the launcher signed in 39 times in a day; each sign-in brought a new ticket key and the
+// replaced sessions' keys stayed until they lapsed, so at 16 the newest sign-in's key was refused. Now a key no live connection uses goes first.
+func TestASignInLoopDoesNotLockTheNewestSessionOut(t *testing.T) {
+	r := newModsRig(t, 1, false)
+	x := r.peers[0].Xuid
+	keyHex := func(i int) string { return fmt.Sprintf("%064x", 0x5000+i) }
+	for i := 0; i < 15; i++ { // 15 replaced sessions plus the live connection's key: the limit
+		r.clk.t++
+		r.hub.ControlText(fmt.Sprintf("auth %x 10.0.0.1 %s", x, keyHex(i)), nil)
+	}
+	if len(r.hub.Keys[x]) != 16 {
+		t.Fatalf("%d keys", len(r.hub.Keys[x]))
+	}
+	r.hub.ControlText(fmt.Sprintf("auth %x 10.0.0.1 %s", x, keyHex(99)), nil)
+	newest, _ := hex.DecodeString(keyHex(99))
+	oldest, _ := hex.DecodeString(keyHex(0))
+	if _, ok := r.hub.Keys[x][string(newest)]; !ok {
+		t.Fatal("the newest sign-in's key was refused")
+	}
+	if _, ok := r.hub.Keys[x][string(oldest)]; ok {
+		t.Fatal("the oldest idle key stayed")
+	}
+	if _, ok := r.hub.Keys[x][string(r.keys[0])]; !ok {
+		t.Fatal("the key of the live connection went")
+	}
+	if r.send(0, 1, modsNosSwitch, make([]byte, modsUG)) == nil {
+		t.Fatal("the live connection lost its side channel")
+	}
 }
 
 // Two players in Free Roam: each sees the other's underglow and NOS, NOS is allowed; in an event it is not, and a burn there is not shown.
