@@ -89,6 +89,7 @@ static DWORD g_init_tick;     /* GetTickCount() when fh2mod_init started */
 /* The launcher finds out which shim is installed by reading this marker out of the DLL (it cannot run it). */
 const char fh2mp_shim_marker[] __attribute__((used)) = "FH2MP-SHIM-VERSION:" FH2MP_SHIM_VERSION ":END";
 #include "slot_put.inc"
+#include "winsock_owner_rule.inc"
 
 /*
  * Code changes go through the FH2 Mod Platform. It refuses a change that overlaps another mod's hook or game code someone already
@@ -1032,6 +1033,25 @@ static void patch_game_winsock(unsigned char *img)
         module_name_of(*slot, oldmod, sizeof oldmod);
         if (*slot == want) {
             continue; /* already the real function (or its tracer) */
+        }
+        if (!ws2_owner_is_ours(oldmod)) {
+            static unsigned told; /* one line per slot; the scan repeats */
+            if (i < 32 && !(told & (1u << i))) {
+                told |= 1u << i;
+                log_begin();
+                log_raw("winsock: slot ");
+                log_dec(i);
+                log_raw(g_ws2_slots[i].name ? " " : " ordinal ");
+                if (g_ws2_slots[i].name) {
+                    log_raw(g_ws2_slots[i].name);
+                } else {
+                    log_dec(g_ws2_slots[i].ordinal);
+                }
+                log_raw(": ");
+                log_raw(oldmod);
+                log_raw(" hooks it, another mod's hook: left as it is, online traffic goes through it\n");
+            }
+            continue;
         }
         if (!slot_put(slot, want, &err)) {
             static volatile LONG refused;
