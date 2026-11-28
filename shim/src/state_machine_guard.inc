@@ -18,7 +18,10 @@
  * handling (+0x130c9f0) on the logic thread [confirmed: fh2mp.log, the call stack].
  * The guard hooks the jle at +0x1710ebb: when the game would walk the nodes and the list is NULL, it sets ZF, so the game takes the jle to the
  * end of the walk, the path of a machine with no nodes. There are none to free. A list that is not NULL but shorter than the count is not
- * caught here. FH2MP_NO_SMGUARD=1 switches it off. */
+ * caught here. FH2MP_NO_SMGUARD=1 switches it off (both sites).
+ * Second site (#574, report 37348bdba51fc0db, confirmed from the dump): an Animation::StateMachineInstance (vftable game+0x2f31c68) whose
+ * Granny machine (+0xF0) is NULL is updated by game+0x16f9xxx; the count getter game+0x170e8d0 then reads NULL+0x24. Its call at
+ * game+0x16fa102 answers 0 for a NULL machine, and the update takes its own no-nodes path to the cleanup. */
 #include "state_machine_rule.inc"
 
 #define SM_SITE 0x1710ebbu
@@ -51,10 +54,46 @@ static void sm_check(FH2Context *ctx, void *user)
     }
 }
 
+typedef int (*sm_count_fn)(void *machine);
+static sm_count_fn g_sm_count_orig;
+static volatile LONG g_sm_count_hits;
+
+static int sm_count_detour(void *machine)
+{
+    LONG n;
+    if (machine) {
+        return g_sm_count_orig(machine);
+    }
+    n = InterlockedIncrement(&g_sm_count_hits);
+    if (n <= 5 || n % 50 == 0) {
+        log_begin();
+        log_raw("smguard: an animation state machine instance without its Granny machine was updated as one with no nodes "
+                "(it would read NULL at game+0x170e8d0) (#");
+        log_dec((unsigned long)n);
+        log_raw(")\n");
+    }
+    return 0;
+}
+
+static void patch_state_machine_count_guard(unsigned char *img)
+{
+    if (!code_is("smguard", "the instance update's count call", img, SM_COUNT_CALL - 3u, g_sm_count_call, sizeof g_sm_count_call) ||
+        !code_is("smguard", "the count getter", img, SM_COUNT_FN, g_sm_count_fn, sizeof g_sm_count_fn)) {
+        return;
+    }
+    if (plat_hook_call("smguard: state machine instance count", img + SM_COUNT_CALL, (void *)sm_count_detour, (void **)&g_sm_count_orig)) {
+        log_begin();
+        log_raw("hook: smguard: an instance without its machine counts 0 nodes (call at game+0x16fa102)\n");
+    }
+}
+
 static int patch_state_machine_guard(void)
 {
     unsigned char *img = find_fh2_image();
     FH2Hook *h;
+    if (img) {
+        patch_state_machine_count_guard(img);
+    }
     if (!img || !code_is("smguard", "the state machine's node walk", img, 0x1710eb3u, g_sm_walk, sizeof g_sm_walk) ||
         !code_is("smguard", "the state machine's list free", img, 0x1710f10u, g_sm_free_list, sizeof g_sm_free_list) ||
         !code_is("smguard", "Granny's free", img, 0x1717030u, g_sm_free, sizeof g_sm_free)) {
