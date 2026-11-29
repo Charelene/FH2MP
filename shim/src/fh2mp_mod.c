@@ -2369,6 +2369,7 @@ static int patch_online_meet(void)
 #include "camanim_guard.inc"
 #include "component_lookup_guard.inc"
 #include "travelxp_guard.inc"
+#include "entity_list_guard.inc"
 #include "carlist_room.inc"
 #include "net_watch.inc"
 #include "picker_pi.inc"
@@ -5892,6 +5893,7 @@ static DWORD WINAPI late_init(LPVOID unused)
             if (GetEnvironmentVariableW(L"FH2MP_NO_CAMGUARD", env, 8) == 0) patch_camanim_guard();
             if (GetEnvironmentVariableW(L"FH2MP_NO_COMPGUARD", env, 8) == 0) patch_component_lookup_guard();
             if (GetEnvironmentVariableW(L"FH2MP_NO_TRAVELXPGUARD", env, 8) == 0) patch_travelxp_guard();
+            if (GetEnvironmentVariableW(L"FH2MP_NO_ENTLISTGUARD", env, 8) == 0) patch_entity_list_guard();
             if (GetEnvironmentVariableW(L"FH2MP_NO_CARROOM", env, 8) == 0) patch_carlist_room();
         }
         {   /* online only: an offline run sends no share anywhere */
@@ -6109,6 +6111,7 @@ static DWORD WINAPI offline_guards(LPVOID unused)
     OFFLINE_GUARD(L"FH2MP_NO_CAMGUARD", patch_camanim_guard())
     OFFLINE_GUARD(L"FH2MP_NO_COMPGUARD", patch_component_lookup_guard())
     OFFLINE_GUARD(L"FH2MP_NO_TRAVELXPGUARD", patch_travelxp_guard())
+    OFFLINE_GUARD(L"FH2MP_NO_ENTLISTGUARD", patch_entity_list_guard())
     OFFLINE_GUARD(L"FH2MP_NO_CARROOM", patch_carlist_room())
     OFFLINE_GUARD(L"FH2MP_NO_NULLTORQUE", patch_null_torque_curve())
     OFFLINE_GUARD(L"FH2MP_NO_NULLTORQUE", patch_null_torque_scale())
