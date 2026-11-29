@@ -26,7 +26,7 @@ func TestNobodyIsMatchedOrSeatedWhileLobbiesAreSwitchedOff(t *testing.T) {
 	if _, err := r.s.Reserve("2001", "", "freeroam"); !isLobbiesOff(err) {
 		t.Fatalf("a reservation with lobbies off gave %v, want 503 lobbies_off", err)
 	}
-	if _, err := r.s.ReserveInvited("2001", "ffbb4ebb-0726-4ebc-9780-ceaf136507f9"); !isLobbiesOff(err) {
+	if _, err := r.s.ReserveInvited("2001", "ffbb4ebb-0726-4ebc-9780-ceaf136507f9", ""); !isLobbiesOff(err) {
 		t.Fatalf("an invited seat with lobbies off gave %v, want 503 lobbies_off", err)
 	}
 	if err := set.Update(map[string]bool{flags.Lobbies: true}); err != nil {
