@@ -913,19 +913,20 @@ static int WINAPI fh_recvfrom(fh_sock s, char *buf, int len, int flags, void *fr
     return r;
 }
 
-/* which wrapper stands in for IAT slot i (g_ws2_slots order); the real function is remembered for the wrapper to call */
-static void *ws2_target(unsigned i, void *real)
+/* which wrapper stands in for IAT slot i (g_ws2_slots order), or `next` for a slot without one; with `set`, `next` (the real function, or
+ * another mod's hook the wrapper goes in front of) is remembered for the wrapper to call. Without `set` nothing changes: the scan repeats. */
+static void *ws2_target(unsigned i, void *next, int set)
 {
     switch (i) {
-    case 0: g_r_recvfrom = (fh_f_recvfrom)real; return (void *)fh_recvfrom;
-    case 2: g_r_sendto = (fh_f_sendto)real; return (void *)fh_sendto;
-    case 3: g_r_setsockopt = (fh_f_setsockopt)real; return (void *)fh_setsockopt;
-    case 5: g_r_startup = (fh_f_startup)real; return (void *)fh_startup;
-    case 10: g_r_wsarecvfrom = (fh_f_wsarecvfrom)real; return (void *)fh_wsarecvfrom;
-    case 12: g_r_wsasendto = (fh_f_wsasendto)real; return (void *)fh_wsasendto;
-    case 14: g_r_socketw = (fh_f_socketw)real; return (void *)fh_socketw;
-    case 15: g_r_getaddrinfo = (fh_f_getaddrinfo)real; return (void *)fh_getaddrinfo;
-    default: return real;
+    case 0: if (set) g_r_recvfrom = (fh_f_recvfrom)next; return (void *)fh_recvfrom;
+    case 2: if (set) g_r_sendto = (fh_f_sendto)next; return (void *)fh_sendto;
+    case 3: if (set) g_r_setsockopt = (fh_f_setsockopt)next; return (void *)fh_setsockopt;
+    case 5: if (set) g_r_startup = (fh_f_startup)next; return (void *)fh_startup;
+    case 10: if (set) g_r_wsarecvfrom = (fh_f_wsarecvfrom)next; return (void *)fh_wsarecvfrom;
+    case 12: if (set) g_r_wsasendto = (fh_f_wsasendto)next; return (void *)fh_wsasendto;
+    case 14: if (set) g_r_socketw = (fh_f_socketw)next; return (void *)fh_socketw;
+    case 15: if (set) g_r_getaddrinfo = (fh_f_getaddrinfo)next; return (void *)fh_getaddrinfo;
+    default: return next;
     }
 }
 #else
@@ -948,13 +949,13 @@ static int WINAPI fh_recvfrom(fh_sock s, char *buf, int len, int flags, void *fr
     return g_r_recvfrom(s, buf, len, flags, from, fromlen);
 }
 
-static void *ws2_target(unsigned i, void *real)
+static void *ws2_target(unsigned i, void *next, int set)
 {
     switch (i) {
-    case 0: g_r_recvfrom = (fh_f_recvfrom)real; return (void *)fh_recvfrom;
-    case 10: g_r_wsarecvfrom = (fh_f_wsarecvfrom)real; return (void *)fh_wsarecvfrom;
-    case 12: g_r_wsasendto = (fh_f_wsasendto)real; return (void *)fh_wsasendto;
-    default: return real;
+    case 0: if (set) g_r_recvfrom = (fh_f_recvfrom)next; return (void *)fh_recvfrom;
+    case 10: if (set) g_r_wsarecvfrom = (fh_f_wsarecvfrom)next; return (void *)fh_wsarecvfrom;
+    case 12: if (set) g_r_wsasendto = (fh_f_wsasendto)next; return (void *)fh_wsasendto;
+    default: return next;
     }
 }
 #endif
@@ -981,6 +982,23 @@ static void module_name_of(void *addr, char *out, int cap)
             out[j] = '\0';
         }
     }
+}
+
+static unsigned g_ws2_put_once;   /* slots that have had the shim's wrapper (one bit per g_ws2_slots index) */
+
+/* "winsock: slot <i> <name>: " at the start of a log line */
+static void ws2_log_slot(unsigned i)
+{
+    log_begin();
+    log_raw("winsock: slot ");
+    log_dec(i);
+    log_raw(g_ws2_slots[i].name ? " " : " ordinal ");
+    if (g_ws2_slots[i].name) {
+        log_raw(g_ws2_slots[i].name);
+    } else {
+        log_dec(g_ws2_slots[i].ordinal);
+    }
+    log_raw(": ");
 }
 
 static void patch_game_winsock(unsigned char *img)
@@ -1029,29 +1047,30 @@ static void patch_game_winsock(unsigned char *img)
         }
 #ifdef FH2MP_DEBUG_BUILD
 #endif
-        want = ws2_target(i, (void *)real);
+        void *wrapper = ws2_target(i, NULL, 0);   /* no change: the scan repeats while the wrapper is live */
+        void *next = (void *)real;
+        unsigned bit = i < 32 ? 1u << i : 0;
+        int action;
+
+        want = wrapper ? wrapper : (void *)real;
         module_name_of(*slot, oldmod, sizeof oldmod);
-        if (*slot == want) {
-            continue; /* already the real function (or its tracer) */
-        }
-        if (!ws2_owner_is_ours(oldmod)) {
+        action = ws2_slot_action(wrapper != NULL, *slot == want, ws2_owner_is_ours(oldmod), (g_ws2_put_once & bit) != 0);
+        if (action == WS2_KEEP) {
             static unsigned told; /* one line per slot; the scan repeats */
-            if (i < 32 && !(told & (1u << i))) {
-                told |= 1u << i;
-                log_begin();
-                log_raw("winsock: slot ");
-                log_dec(i);
-                log_raw(g_ws2_slots[i].name ? " " : " ordinal ");
-                if (g_ws2_slots[i].name) {
-                    log_raw(g_ws2_slots[i].name);
-                } else {
-                    log_dec(g_ws2_slots[i].ordinal);
-                }
-                log_raw(": ");
+            if (*slot != want && bit && !(told & bit)) {
+                told |= bit;
+                ws2_log_slot(i);
                 log_raw(oldmod);
-                log_raw(" hooks it, another mod's hook: left as it is, online traffic goes through it\n");
+                log_raw(wrapper ? " hooks it over FH2MP's own: left as it is, it calls FH2MP's first\n"
+                                : " hooks it, another mod's hook: left as it is, online traffic goes through it\n");
             }
             continue;
+        }
+        if (action == WS2_CHAIN) {
+            next = *slot;   /* the other mod's hook, after the wrapper */
+        }
+        if (wrapper) {
+            ws2_target(i, next, 1);   /* before the slot points at the wrapper */
         }
         if (!slot_put(slot, want, &err)) {
             static volatile LONG refused;
@@ -1069,18 +1088,13 @@ static void patch_game_winsock(unsigned char *img)
             }
             continue;
         }
-        log_begin();
-        log_raw("winsock: slot ");
-        log_dec(i);
-        log_raw(g_ws2_slots[i].name ? " " : " ordinal ");
-        if (g_ws2_slots[i].name) {
-            log_raw(g_ws2_slots[i].name);
-        } else {
-            log_dec(g_ws2_slots[i].ordinal);
+        if (wrapper) {
+            g_ws2_put_once |= bit;
         }
-        log_raw(": ");
+        ws2_log_slot(i);
         log_raw(oldmod);
-        log_raw(" -> ws2_32\n");
+        log_raw(action == WS2_CHAIN ? " hooks it, another mod's hook: FH2MP's goes in front of it, then " : " -> ");
+        log_raw(action == WS2_CHAIN ? "that hook\n" : "ws2_32\n");
         changed++;
     }
     g_ws2_patched = 1;

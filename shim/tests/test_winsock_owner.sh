@@ -26,6 +26,16 @@ int main(void)
     CHECK(!ws2_owner_is_ours("ws2_32.dll.bak"));
     CHECK(!ws2_owner_is_ours("azimuth"));
     CHECK(!ws2_owner_is_ours("FH2MPGuide.dll"));
+
+    /* ws2_slot_action(wrapped, is_want, ours, put_before) */
+    CHECK(ws2_slot_action(1, 1, 1, 1) == WS2_KEEP);    /* the wrapper is there already */
+    CHECK(ws2_slot_action(0, 1, 1, 0) == WS2_KEEP);    /* the real function is there already */
+    CHECK(ws2_slot_action(1, 0, 1, 0) == WS2_PUT);     /* Azimuth's offline WSASendTo: the wrapper in front of ws2_32 */
+    CHECK(ws2_slot_action(0, 0, 1, 0) == WS2_PUT);     /* Azimuth's function in a slot without a wrapper: ws2_32 */
+    CHECK(ws2_slot_action(0, 0, 0, 0) == WS2_KEEP);    /* #577: Horizon Connect's getaddrinfo stays the only hook */
+    CHECK(ws2_slot_action(1, 0, 0, 0) == WS2_CHAIN);   /* PR #596 review: a mod's WSASendTo keeps the ticket in front of it */
+    CHECK(ws2_slot_action(1, 0, 0, 1) == WS2_KEEP);    /* a mod hooked over the wrapper: its original is the wrapper */
+    CHECK(ws2_slot_action(1, 0, 1, 1) == WS2_PUT);     /* the slot went back to Azimuth's: the wrapper again */
     if (!failed) puts("winsock owner: all checks pass");
     return failed != 0;
 }
