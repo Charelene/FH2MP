@@ -66,6 +66,7 @@ lane_unit() {
     run "release versions" release/test_versions.sh
     run "shim sha256" shim/tests/test_sha256.sh
     run "shim inflate" shim/tests/test_inflate.sh
+    run "shim winsock owner" shim/tests/test_winsock_owner.sh
     run "shim gamedb keep" shim/tests/test_gamedb_keep.sh
     run "shim session age" shim/tests/test_session_age.sh
     run "shim session switches" shim/tests/test_session_switches.sh
@@ -83,6 +84,7 @@ lane_unit() {
     run "shim identity scope" shim/tests/test_identity_scope.sh
     run "shim tune gate" shim/tests/test_tune_gate.sh
     run "shim travel xp guard" shim/tests/test_travelxp_guard.sh
+    run "shim entity list guard" shim/tests/test_entity_list_guard.sh
     run "shim event fix" shim/tests/test_event_fix.sh
     run "shim model unload guard" shim/tests/test_model_unload.sh
     run "shim zip manifest check" shim/tests/test_zipmanifest.sh
