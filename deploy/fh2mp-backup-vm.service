@@ -1,0 +1,13 @@
+[Unit]
+OnFailure=fh2mp-notify-failure@%N.service
+Description=Copy FH2MP PostgreSQL backups to the backup VM and apply its retention
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/backups/fh2mp
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/fh2mp/backup-ssh/sync.env
+ExecStart=/usr/local/sbin/fh2mp-backup-vm-sync
+Nice=10
+IOSchedulingClass=idle

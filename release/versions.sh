@@ -11,7 +11,7 @@
 # release (build_launcher is always false); its version is Encore's own, on no FH2MP line.
 #
 # Rules: the tag is vX.Y.Z or vX.Y.Z-rcN; a carried shim is of the tag's X.Y line, not above it, and a stable X.Y.Z as the tag is; --full
-# (release/publish.sh for ops/ship.sh) requires the shim to equal the tag; the launcher pin's version is X.Y.Z or X.Y.Z-rcN.
+# (release/publish.sh for release/ship.sh) requires the shim to equal the tag; the launcher pin's version is X.Y.Z or X.Y.Z-rcN.
 # kind: release for an X.Y.0 tag (or its release candidate) that builds the shim, hotfix for a later patch or a carried shim.
 # Prints key=value lines (shim, launcher, build_shim, build_launcher, kind); --github-output appends them there.
 # Exit 1 with the reason when a rule does not hold, 2 for a wrong command line. (Was release/versions.py until 2026-11-14; the launcher's

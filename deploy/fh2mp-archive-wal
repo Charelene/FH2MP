@@ -1,0 +1,31 @@
+#!/bin/bash
+# PostgreSQL archive_command: archive_command = '/usr/local/sbin/fh2mp-archive-wal %p %f'
+# Copies a finished WAL segment into the archive atomically; succeeds if an identical copy is already there, fails (so PostgreSQL retries)
+# on anything else. Together with a base backup the archive allows point-in-time recovery.
+# Segments are stored zstd-compressed (<name>.zst): archive_timeout closes a 16 MB segment every 5 minutes even when the database is idle,
+# and those mostly empty files filled the disk (~4.6 GB a day). History / .backup files stay plain (fh2mp-backup reads them).
+# fh2mp-restore-wal is the matching restore_command.
+set -euo pipefail
+src=$1; name=$2; dst=/var/backups/fh2mp/wal
+if [[ $name =~ ^[0-9A-F]{24}$ ]]; then
+  if [ -f "$dst/$name.zst" ]; then
+    zstd -dqc "$dst/$name.zst" | cmp -s "$src" - && exit 0
+    echo "WAL $name already archived with different content" >&2; exit 1
+  fi
+  if [ -f "$dst/$name" ]; then              # archived before compression was introduced
+    cmp -s "$src" "$dst/$name" && exit 0
+    echo "WAL $name already archived with different content" >&2; exit 1
+  fi
+  zstd -q -3 -f "$src" -o "$dst/$name.zst.tmp"
+  zstd -dqc "$dst/$name.zst.tmp" | cmp -s "$src" - || { echo "WAL $name: compressed copy does not match" >&2; rm -f "$dst/$name.zst.tmp"; exit 1; }
+  sync "$dst/$name.zst.tmp"
+  mv "$dst/$name.zst.tmp" "$dst/$name.zst"
+  exit 0
+fi
+if [ -f "$dst/$name" ]; then
+  cmp -s "$src" "$dst/$name" && exit 0
+  echo "WAL $name already archived with different content" >&2; exit 1
+fi
+cp "$src" "$dst/$name.tmp"
+sync "$dst/$name.tmp"
+mv "$dst/$name.tmp" "$dst/$name"

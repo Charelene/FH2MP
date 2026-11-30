@@ -1,0 +1,20 @@
+[Unit]
+Description=FH2MP game server (Go port), DEV stack (udp/5100, control 127.0.0.1:5190). Starting it stops the Python game server and the other way round.
+After=network.target
+Conflicts=fh2mp-dev.service
+
+[Service]
+User=fh2mpdev
+EnvironmentFile=/etc/fh2mp/dev.env
+WorkingDirectory=/opt/fh2mp-dev/go
+ExecStartPre=-/usr/local/sbin/fh2mp-diskcheck
+ExecStart=/opt/fh2mp-dev/go/fh2mp-server 5100 /var/log/fh2mp-dev/server.log
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/log/fh2mp-dev
+
+[Install]
+WantedBy=multi-user.target
