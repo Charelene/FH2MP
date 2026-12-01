@@ -139,7 +139,7 @@ func designedEncoding(k dataKind) encoding {
 	return encoding{"fixed blocks, the designed matches", func([]byte) []byte { return encodeFixed(k.toks) }}
 }
 
-// corpus is every data kind in every encoding.
+// corpus is every data kind in every encoding, and the two dynamic headers at the limits of the format (deflate_dynamic.go).
 var corpus = sync.OnceValue(func() []stream {
 	var all []stream
 	for _, k := range dataKinds() {
@@ -150,6 +150,10 @@ var corpus = sync.OnceValue(func() []stream {
 		for _, e := range encs {
 			all = append(all, stream{k.name, e.name, k.data, e.encode(k.data)})
 		}
+	}
+	// the smallest and the largest dynamic header the format allows
+	for _, h := range [][2]int{{257, 1}, {286, 30}} {
+		all = append(all, stream{"one byte", fmt.Sprintf("dynamic block with %d and %d code lengths", h[0], h[1]), []byte("a"), dynamicStream(h[0], h[1])})
 	}
 	return all
 })
@@ -171,8 +175,9 @@ type negative struct {
 	size int
 }
 
-// negatives are the eight inputs of the Python check and then, for every kind of data but the empty one and for stored, dynamic and fixed
-// blocks, the stream with its last byte missing and with a size one under and one over what it holds.
+// negatives are the eight inputs of the Python check, then four dynamic headers that declare more codes than the format allows, and then, for
+// every kind of data but the empty one and for stored, dynamic and fixed blocks, the stream with its last byte missing and with a size one
+// under and one over what it holds.
 var negatives = sync.OnceValue(func() []negative {
 	valid := flateEncoder(flate.DefaultCompression)([]byte("abcdefghij"))
 	neg := []negative{
@@ -184,6 +189,10 @@ var negatives = sync.OnceValue(func() []negative {
 		{"a valid stream of 10 bytes, 9 expected", valid, 9},
 		{"a valid stream of 10 bytes, 11 expected", valid, 11},
 		{"a valid stream of 10 bytes without its last byte", valid[:len(valid)-1], 10},
+	}
+	// a dynamic header that declares too many codes: 287 and 288 literal/length codes, 31 and 32 distance codes (the rest of the block is sound)
+	for _, h := range [][2]int{{287, 1}, {288, 1}, {257, 31}, {257, 32}} {
+		neg = append(neg, negative{fmt.Sprintf("a dynamic block that declares %d literal/length and %d distance codes", h[0], h[1]), dynamicStream(h[0], h[1]), 1})
 	}
 	for _, k := range dataKinds() {
 		if len(k.data) == 0 {
