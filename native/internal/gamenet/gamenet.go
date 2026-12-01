@@ -38,6 +38,18 @@ type Config struct {
 	LogPath  string
 	Roadtrip bool
 	Carmeet  bool
+	// BindIP is the address of the UDP game socket and of the optional TCP tunnel listener. nil or an unspecified address (0.0.0.0, ::) means every
+	// interface, which is what the server does in production; the tests set 127.0.0.1 so that go test never opens a wildcard socket (Windows
+	// Firewall asks about every new test binary that does).
+	BindIP net.IP
+}
+
+// bindIP is the IPv4 address New binds the game and tunnel sockets to: every interface when ip is nil or unspecified, else ip itself.
+func bindIP(ip net.IP) net.IP {
+	if len(ip) == 0 || ip.IsUnspecified() {
+		return net.IPv4zero
+	}
+	return ip
 }
 
 // Tunnel limits (tunnel.py).
@@ -229,7 +241,8 @@ func httpSinks() *game.Sinks {
 func New(cfg Config) (*Server, error) {
 	game.SetDataDir(dataDir())
 	s := &Server{cfg: cfg, clk: game.NewRealClock(), events: make(chan event, 8192)}
-	addr := &net.UDPAddr{IP: net.IPv4zero, Port: cfg.Port}
+	ip := bindIP(cfg.BindIP)
+	addr := &net.UDPAddr{IP: ip, Port: cfg.Port}
 	udp, err := net.ListenUDP("udp4", addr)
 	if err != nil {
 		return nil, err
@@ -249,7 +262,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	m := &mux{udp: udp}
 	if tp, _ := strconv.Atoi(os.Getenv("FH2MP_TUNNEL_PORT")); tp != 0 {
-		l, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", tp))
+		l, err := net.Listen("tcp4", net.JoinHostPort(ip.String(), strconv.Itoa(tp)))
 		if err != nil {
 			return nil, err
 		}
