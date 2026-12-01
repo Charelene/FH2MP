@@ -1,0 +1,10 @@
+[Unit]
+OnFailure=fh2mp-notify-failure@%N.service
+Description=FH2MP database dump (%i)
+[Service]
+Type=oneshot
+User=postgres
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/fh2mp-backup dump %i

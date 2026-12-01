@@ -62,7 +62,8 @@ run() {   # run <name> <command...>: time it and remember the result
 failed=0
 
 lane_unit() {
-    [ ! -d ops ] || run "release flow" ops/test_release_flow.sh   # ops/ is private: present on the operator machine only
+    run "release flow" release/test_release_flow.sh
+    run "backup staging" deploy/test_backup_staging.sh
     run "release versions" release/test_versions.sh
     run "shim sha256" shim/tests/test_sha256.sh
     run "shim inflate" shim/tests/test_inflate.sh

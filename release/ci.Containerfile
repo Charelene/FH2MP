@@ -16,7 +16,7 @@ RUN set -eux; \
     apt-get -o Acquire::Retries=3 update; \
     apt-get install -y --no-install-recommends \
         postgresql-16 \
-        git gcc libc6-dev wine wine64 gcc-mingw-w64-x86-64 imagemagick; \
+        git rsync gcc libc6-dev wine wine64 gcc-mingw-w64-x86-64 imagemagick; \
     rm -rf /var/lib/apt/lists/* /tmp/pgdg.asc
 
 # Go for the port in native/ (release/ci.sh go): the version of native/go.mod, checked against the hash go.dev publishes for the tarball.

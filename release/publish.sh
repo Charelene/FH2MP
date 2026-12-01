@@ -3,7 +3,7 @@
 # workflow (.github/workflows/release.yml) build and sign the shim, take Encore's files (release/launcher.json), sign the manifest and create the
 # GitHub release (pre-release if the tag has a '-').
 #   release/publish.sh v1.0.0-rc1
-# A hotfix (release/versions.sh) is published from its hotfix/X.Y branch: ops/ship-hotfix.sh; a full release from develop: ops/ship.sh.
+# A hotfix (release/versions.sh) is published from its hotfix/X.Y branch: release/ship-hotfix.sh; a full release from develop: release/ship.sh.
 # Requires a clean, already committed tree; never stages or commits files.
 # Asks once before anything leaves this machine (ship.sh forwards its tag confirmation).
 # Needs: gh (logged in), Go (native/cmd/fh2mp-release, release/reltool.sh), the signing key at ~/.config/fh2mp-release/signing.key.
