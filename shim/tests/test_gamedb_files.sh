@@ -7,8 +7,9 @@ trap 'rm -rf "$tmp"' EXIT
 export WINEPREFIX="$tmp/prefix" WINEDEBUG=-all
 . tests/wine_prefix.sh; wine_prefix "$WINEPREFIX"
 # the three one-row SQLite files, and production.inc: src/fh2mp_mod.c from file_stamp to the section of the other mods (shimcheck fails when either
-# end is not there). Needs Go besides Wine and the MinGW compiler.
-(cd ../native && go run ./cmd/shimcheck gamedb-files "$tmp" "$PWD/src/fh2mp_mod.c")
+# end is not there). Needs Go besides Wine and the MinGW compiler. The source's path is made here: shimcheck runs in native/.
+mod_source=$PWD/src/fh2mp_mod.c
+(cd ../native && go run ./cmd/shimcheck gamedb-files "$tmp" "$mod_source")
 cat > "$tmp/test.c" <<'C'
 #include <windows.h>
 #include <stdio.h>
