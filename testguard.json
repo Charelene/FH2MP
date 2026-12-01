@@ -14,7 +14,7 @@
     },
     {
       "path": "shim/tests/vectors/**",
-      "reason": "the shim's test vectors (expected wire bytes and text): their expected values must never be regenerated quietly (make_vectors.py included); a change needs a Test-change trailer naming the file and why the old value was wrong"
+      "reason": "the shim's test vectors (expected wire bytes and text): their expected values must never be regenerated quietly (FH2MP_WRITE_VECTORS=1 of the Go tests included; see shim/tests/VECTORS.md); a change needs a Test-change trailer naming the file and why the old value was wrong"
     },
     {
       "path": "native/internal/game/replay_test.go",
