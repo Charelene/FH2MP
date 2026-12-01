@@ -51,7 +51,7 @@ git push origin HEAD
 
 echo "== checks: ci.yml on $release_head"
 # The commit's own ci.yml run decides (release/ci.sh in the image GitHub and `release/ci.sh --container` share). This machine does not
-# run the suites any more, so its Python, Wine or PostgreSQL cannot pass or fail a release that GitHub would judge differently.
+# run the suites any more, so its Wine, Go or PostgreSQL cannot pass or fail a release that GitHub would judge differently.
 id=
 for _ in $(seq 60); do
   id=$(gh run list --workflow ci.yml --commit "$release_head" --event push --limit 1 --json databaseId -q '.[0].databaseId' 2>/dev/null || true)
