@@ -69,7 +69,6 @@ if [ "$container" = 1 ]; then
     exec "$engine" run "${opts[@]}" "$tag" release/ci.sh "${lanes[@]}"
 fi
 
-export PYTHONDONTWRITEBYTECODE=1
 started=$(date +%s)
 summary=()
 failed=0
@@ -193,15 +192,14 @@ race_default_check() {   # ci.sh's own check: the switch does what the header sa
     done
 }
 
-tool_works() {   # tool_works <python3|wine>: the tool is here and runs. On Windows python3 is often the Store's stub: on the PATH, but it exits 49 and runs nothing.
+tool_works() {   # tool_works <wine|go>: the tool is here (Wine needs its wineserver too)
     case "$1" in
-        python3) python3 -I -c 'import hmac, sqlite3, zipfile, zlib' >/dev/null 2>&1 ;;
         wine) command -v wine >/dev/null 2>&1 && command -v wineserver >/dev/null 2>&1 ;;
         *) command -v "$1" >/dev/null 2>&1 ;;
     esac
 }
 
-needs_run() {   # needs_run <python3|wine> <step> <command...>: run, when the tool is here; unavailable when it is not, a failure where it is required
+needs_run() {   # needs_run <wine|go> <step> <command...>: run, when the tool is here; unavailable when it is not, a failure where it is required
     local tool=$1
     shift
     if tool_works "$tool" || require TOOLS; then
@@ -214,17 +212,16 @@ needs_run() {   # needs_run <python3|wine> <step> <command...>: run, when the to
 tool_gate_check() {   # ci.sh's own check: needs_run runs the step, reports it unavailable or lets it fail, as the header says
     local d got case_ dir tool want vars v
     d=$(mktemp -d)
-    mkdir "$d/stub" "$d/real" "$d/winehalf" "$d/wine" "$d/none"
-    printf '#!/bin/sh\nexit 49\n' > "$d/stub/python3"      # the Windows Store's python3
-    printf '#!/bin/sh\nexit 0\n' > "$d/real/python3"
+    mkdir "$d/go" "$d/winehalf" "$d/wine" "$d/none"
+    printf '#!/bin/sh\nexit 0\n' > "$d/go/go"
     printf '#!/bin/sh\nexit 0\n' > "$d/winehalf/wine"
     printf '#!/bin/sh\nexit 0\n' > "$d/wine/wine"
     printf '#!/bin/sh\nexit 0\n' > "$d/wine/wineserver"
     chmod +x "$d"/*/*
     # <the folder that is the whole PATH> <tool> <what needs_run does> [VAR=value ...]
-    for case_ in "stub python3 unavailable" "real python3 ran" "none python3 unavailable" "winehalf wine unavailable" "wine wine ran" "none wine unavailable" \
-                 "stub python3 ran CI=true" "stub python3 ran ENCORE_REQUIRE_TOOLS=1" "stub python3 unavailable CI=true ENCORE_REQUIRE_TOOLS=0" \
-                 "real python3 ran CI=true" "none wine ran CI=true"; do
+    for case_ in "go go ran" "none go unavailable" "winehalf wine unavailable" "wine wine ran" "none wine unavailable" \
+                 "none go ran CI=true" "none go ran ENCORE_REQUIRE_TOOLS=1" "none go unavailable CI=true ENCORE_REQUIRE_TOOLS=0" \
+                 "go go ran CI=true" "none wine ran CI=true"; do
         got=$(
             read -r dir tool want vars <<< "$case_"
             unset CI ENCORE_REQUIRE_TOOLS
@@ -253,11 +250,11 @@ lane_unit() {
     shim_tests_listed
 }
 
-unit_shim_checks() {   # the shim checks that need a C compiler and nothing else (the Wine ones are the shim lane)
-    needs_run python3 "shim sha256" shim/tests/test_sha256.sh
-    needs_run python3 "shim inflate" shim/tests/test_inflate.sh
+unit_shim_checks() {   # the shim checks that need a C compiler and nothing else (the Wine ones are the shim lane); three also take their expected values from Go (native/cmd/shimcheck)
+    needs_run go "shim sha256" shim/tests/test_sha256.sh
+    needs_run go "shim inflate" shim/tests/test_inflate.sh
     run "shim winsock owner" shim/tests/test_winsock_owner.sh
-    needs_run python3 "shim gamedb keep" shim/tests/test_gamedb_keep.sh
+    needs_run go "shim gamedb keep" shim/tests/test_gamedb_keep.sh
     run "shim session age" shim/tests/test_session_age.sh
     run "shim session switches" shim/tests/test_session_switches.sh
     run "shim health" shim/tests/test_health.sh

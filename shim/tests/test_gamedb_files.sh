@@ -6,18 +6,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export WINEPREFIX="$tmp/prefix" WINEDEBUG=-all
 . tests/wine_prefix.sh; wine_prefix "$WINEPREFIX"
-python3 -I - "$tmp" <<'PY'
-import pathlib, sqlite3, sys
-d = pathlib.Path(sys.argv[1])
-for name in ('server', 'pack', 'new-pack'):
-    with sqlite3.connect(d / (name + '.slt')) as c:
-        c.execute('CREATE TABLE Data_Car (Id INTEGER PRIMARY KEY, Name TEXT)')
-        c.execute('INSERT INTO Data_Car VALUES (1, ?)', (name,))
-s = pathlib.Path('src/fh2mp_mod.c').read_text()
-start = s.index('static int file_stamp(')
-end = s.index('/* The mods (other than FH2MP)', start)
-(d / 'production.inc').write_text(s[start:end])
-PY
+# the three one-row SQLite files, and production.inc: src/fh2mp_mod.c from file_stamp to the section of the other mods (shimcheck fails when either
+# end is not there). Needs Go besides Wine and the MinGW compiler.
+(cd ../native && go run ./cmd/shimcheck gamedb-files "$tmp" "$PWD/src/fh2mp_mod.c")
 cat > "$tmp/test.c" <<'C'
 #include <windows.h>
 #include <stdio.h>
