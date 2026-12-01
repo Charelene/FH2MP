@@ -73,7 +73,7 @@ func startServer(t *testing.T) (*Server, string) {
 	t.Setenv("FH2MP_TUNNEL_PORT", itoa(tp))
 	t.Setenv("FH2MP_CONTROL_PORT", "0")
 	t.Setenv("FH2MP_UDP_AUTH", "off")
-	s, err := New(Config{Port: 0})
+	s, err := New(Config{Port: 0, BindIP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
