@@ -12,6 +12,7 @@ import (
 	"github.com/ulikunitz/xz"
 
 	"fh2mp/internal/addons"
+	"fh2mp/internal/prereq"
 )
 
 // a database with the two tables the lightbar statements read, laid out as the game's (only the columns they name), and a stock hood of
@@ -122,7 +123,7 @@ func TestLightbarsCopyOfTheServersDatabase(t *testing.T) {
 		data, err = os.ReadFile(path)
 	}
 	if err != nil {
-		t.Skip("no server database on this machine:", err)
+		prereq.Missing(t, prereq.Data, "no server database on this machine: %v", err)
 	}
 	_, rows, err := buildVariant(data, addons.LightbarsStatements)
 	if err != nil {

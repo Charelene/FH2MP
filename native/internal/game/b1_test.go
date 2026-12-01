@@ -17,7 +17,7 @@ import (
 func openConnectionFromTrace(t *testing.T, hub *Hub, name string) ([]byte, uint64) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "game_"+name+".json"))
 	if err != nil {
-		t.Skip("trace not recorded:", err)
+		t.Fatal("the recorded trace is part of the repository:", err)
 	}
 	var tr trace
 	if err := json.Unmarshal(raw, &tr); err != nil {

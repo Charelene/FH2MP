@@ -26,7 +26,7 @@ import (
 func load(t *testing.T) pyjson.Obj {
 	f, err := os.Open("../../testdata/crash.json.gz")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal("the frozen fixture is part of the repository:", err)
 	}
 	defer f.Close()
 	zr, err := gzip.NewReader(f)

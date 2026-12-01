@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"fh2mp/internal/dbtest"
+	"fh2mp/internal/prereq"
 	"fh2mp/internal/pyjson"
 )
 
@@ -45,7 +46,7 @@ func newReviewFixture(t *testing.T) *reviewFixture {
 		}
 	}
 	if route == "" {
-		t.Skip("the catalog has no named routes")
+		prereq.Missing(t, prereq.Catalog, "the catalog database has no named routes")
 	}
 	exec := func(q string, args ...any) {
 		t.Helper()
@@ -217,7 +218,7 @@ func TestReplayAndRivalsReviewRoutes(t *testing.T) {
 	f := newReviewFixture(t)
 	fx, err := os.Open("../../testdata/ghost.json.gz")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal("the frozen fixture is part of the repository:", err)
 	}
 	defer fx.Close()
 	zr, err := gzip.NewReader(fx)
