@@ -8,7 +8,7 @@ history up to that point. A package comment like `(= server/x.py)` names the Pyt
     go build ./...
     go vet ./...
     gofmt -l .
-    go test ./...                 # what release/ci.sh go runs; FH2MP_GO_RACE=1 release/ci.sh go adds -race (needs cgo and a C compiler)
+    go test ./...                 # release/ci.sh go runs it with -race under CI=true (FH2MP_GO_RACE=1 elsewhere, =0 off; needs cgo and a C compiler)
     GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o bin/fh2mp-server ./cmd/fh2mp-server
 
 A test that was not executed is not a passing test. A test that needs what a plain checkout lacks (a PostgreSQL, the game catalog database

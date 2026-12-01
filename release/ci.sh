@@ -14,7 +14,7 @@
 # tests are reported as unavailable unless required; the traces, catalog and release-flow lanes own theirs.
 # ENCORE_RESULTS_DIR (an absolute folder) collects the results: <lane>.gotest.jsonl (the go test -json stream of a Go run), summary.tsv (one line
 # per step: step, pass|FAIL|skip|unavailable, seconds, reason) and, with ENCORE_COVERAGE=1, <lane>.cover.out (report only). The exit status is
-# the same with or without them.
+# the same with or without them. The go lane runs go test with -race under CI=true (the CI image has cgo and a C compiler), elsewhere with FH2MP_GO_RACE=1; FH2MP_GO_RACE=0 turns it off.
 # The launcher, the in-game Guide and the chat client left for Encore in 1.5.0 (with their lanes launcher, mutations and rust); the Python
 # servers in server/ were removed on 2026-11-07, and the Go tests replay their frozen fixtures (native/testdata).
 # --container runs the lanes in the image built from release/ci.Containerfile (podman or docker): the same Go, Wine, mingw and PostgreSQL as
@@ -177,6 +177,22 @@ default_env() {   # default_env <VAR> <value>: for the Go tests of a step, unles
     [ -n "${!1:-}" ] || go_env+=("$1=$2")
 }
 
+race_on() {   # the race detector: on under CI=true (the CI image has cgo and a C compiler), off elsewhere unless FH2MP_GO_RACE=1; FH2MP_GO_RACE=0 turns it off anywhere
+    [ "${FH2MP_GO_RACE:-}" = 1 ] && return 0
+    [ "${FH2MP_GO_RACE:-}" != 0 ] && [ "${CI:-}" = true ]
+}
+
+race_default_check() {   # ci.sh's own check: the switch does what the header says
+    local case_ got ci race res
+    for case_ in "true  unset 1" "true  0 0" "true  1 1" "false unset 0" "false 1 1" "false 0 0"; do
+        read -r ci race got <<< "$case_"
+        [ "$race" != unset ] || race=
+        if [ "$ci" = true ]; then ci=true; else ci=; fi
+        if CI=$ci FH2MP_GO_RACE=$race race_on; then res=1; else res=0; fi
+        [ "$res" = "$got" ] || { echo "race_on: CI=$ci FH2MP_GO_RACE=$race gave $res, expected $got" >&2; return 1; }
+    done
+}
+
 lane_unit() {
     release_flow optional
     run "release versions" release/test_versions.sh
@@ -185,6 +201,7 @@ lane_unit() {
     else
         unavailable "shim unit checks" "no C compiler (cc) here, so the pure shim checks did not run (ENCORE_REQUIRE_TOOLS=1 or CI=true makes that a failure)"
     fi
+    run "ci race default" race_default_check
     shim_tests_listed
 }
 
@@ -353,7 +370,7 @@ lane_go() {   # the servers (native/): format, vet, tests. The tests that need t
         *) note "go postgresql" FAIL 0 "$pg_reason"; go_env+=(ENCORE_REQUIRE_DB=1) ;;
     esac
     race=()
-    [ "${FH2MP_GO_RACE:-}" != 1 ] || race=(-race)   # the race detector needs cgo and a C compiler (the CI image has both; a plain Windows checkout has neither)
+    if race_on; then race=(-race); fi
     go_step "go test" go shared "${race[@]}" ./...
     pg_stop
     unset FH2MP_TEST_PG_ADMIN_DSN
