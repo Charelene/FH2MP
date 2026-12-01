@@ -29,5 +29,7 @@ int main(void){
  SetEvent(read_finish);WaitForSingleObject(a,2000);WaitForSingleObject(b,2000);
  if(premature){puts("RACE: second request returned before configuration was read");return 1;}
  if(reads!=1 || lstrcmpW(g_lsp_host,L"api.forza.scuffed.af") || g_lsp_port!=443 || !g_lsp_secure)return 3;
+ if(lsp_endpoint_is_dev(g_lsp_host,g_lsp_port) || !lsp_endpoint_is_dev(L"dev-api.forza.scuffed.af",443) || !lsp_endpoint_is_dev(L"40.233.88.69",5180) ||
+    lsp_endpoint_is_dev(L"api.forza.scuffed.af",443) || lsp_endpoint_is_dev(L"40.233.88.69",5080) || lsp_endpoint_is_dev(L"dev",443) || lsp_endpoint_is_dev(L"",80))return 4;
  puts("PASS: concurrent requests wait for complete HTTPS configuration");return 0;
 }

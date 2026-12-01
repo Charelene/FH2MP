@@ -23,6 +23,7 @@ static ad_set_ai_fn g_ad_orig;
 static const unsigned char *g_ad_img;
 static SIZE_T g_ad_img_size;
 static volatile LONG g_ad_refused, g_ad_allowed;
+static int lsp_is_dev(void);   /* xhr_config.inc: the LSP this game talks to is a dev server */
 
 /* The event context's type (+0x60), -1 when it cannot be read (also NitroSystem's online rule, mods_sync.inc). The shared_ptr the game hands out is released as the game does (strong count +8,
  * weak +0xc of the control block, its vtable slots 0 and 1). */
@@ -85,11 +86,13 @@ static void ad_hook(void *car, char ai)
     const unsigned char *from = (const unsigned char *)__builtin_return_address(0);
     if (ai && g_ad_img && !(from >= g_ad_img && from < g_ad_img + g_ad_img_size) && ppi_in_session(g_ad_img)) {
         int context = ad_context_type(g_ad_img), road_trip = ad_road_trip(g_ad_img);
-        if (context != AD_FREE_ROAM || road_trip != 0) {
+        /* the dev servers also take it in events (user decision 2026-11-24, for testing); a Road Trip stays refused there too */
+        if (road_trip != 0 || (context != AD_FREE_ROAM && !lsp_is_dev())) {
             ad_log("a mod's Auto Drive refused: online it only drives in Free Roam, not in an event or Road Trip", context, road_trip, &g_ad_refused);
             return;
         }
-        ad_log("a mod's Auto Drive allowed in online Free Roam", context, road_trip, &g_ad_allowed);
+        ad_log(context == AD_FREE_ROAM ? "a mod's Auto Drive allowed in online Free Roam" : "a mod's Auto Drive allowed in an online event (dev server only)",
+               context, road_trip, &g_ad_allowed);
     }
     g_ad_orig(car, ai);
 }

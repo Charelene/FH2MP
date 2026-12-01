@@ -51,15 +51,15 @@ func TestEventoptsVectors(t *testing.T) {
 
 func TestEventoptsStep(t *testing.T) {
 	a, b := []byte("0123456789abcdef"), []byte("fedcba9876543210")
-	st := eventoptsStep(nil, a, 1, 100, eventoptsNone)
+	st := eventoptsStep(nil, a, 1, 100, eventoptsNone, eventoptsModeNone)
 	if st.Choice != eventoptsNone {
 		t.Fatalf("no choice sent, state %+v", st)
 	}
-	st = eventoptsStep(st, a, 2, 101, 1)
+	st = eventoptsStep(st, a, 2, 101, 1, eventoptsModeNone)
 	if st.Choice != 1 || st.ChoiceAt != 101 {
 		t.Fatalf("after Allowed: %+v", st)
 	}
-	st = eventoptsStep(st, a, 3, 105, eventoptsNone) // nothing new: the choice and its time stay
+	st = eventoptsStep(st, a, 3, 105, eventoptsNone, eventoptsModeNone) // nothing new: the choice and its time stay
 	if st.Choice != 1 || st.ChoiceAt != 101 || st.At != 105 {
 		t.Fatalf("after a plain poll: %+v", st)
 	}
@@ -67,10 +67,10 @@ func TestEventoptsStep(t *testing.T) {
 	if !p.allowsModded(101+eventoptsFresh) || p.allowsModded(101+eventoptsFresh+0.1) {
 		t.Fatal("a choice counts for eventoptsFresh seconds, no longer")
 	}
-	if st = eventoptsStep(st, b, 1, 106, eventoptsNone); st.Choice != eventoptsNone { // a new ticket epoch starts over
+	if st = eventoptsStep(st, b, 1, 106, eventoptsNone, eventoptsModeNone); st.Choice != eventoptsNone { // a new ticket epoch starts over
 		t.Fatalf("after a new epoch: %+v", st)
 	}
-	if (&Peer{}).allowsModded(0) || (&Peer{Eventopts: eventoptsStep(nil, a, 1, 100, 0)}).allowsModded(100) {
+	if (&Peer{}).allowsModded(0) || (&Peer{Eventopts: eventoptsStep(nil, a, 1, 100, 0, eventoptsModeNone)}).allowsModded(100) {
 		t.Fatal("no state, or Not allowed, allows nothing")
 	}
 }
@@ -168,13 +168,13 @@ func TestEventoptsHandle(t *testing.T) {
 	if flag, _ := eoSend(r, 0, 3, 0); flag != 0 || r.w.ModdedCars {
 		t.Fatalf("the leader's Not allowed after its request: flag %d, world %v", flag, r.w.ModdedCars)
 	}
-	// replays, a bad choice byte and a nonzero reserved byte are not answered
+	// replays, a bad choice byte and a bad game type byte are not answered
 	before := len(r.sock.sent)
 	r.clk.t += 1
 	r.hub.Handle(eventoptsTestRequest(r.keys[0], modsVecEpoch, leader.Xuid, 3, eventoptsNone), leader.Addr)
 	r.hub.Handle(eventoptsTestRequest(r.keys[0], modsVecEpoch, leader.Xuid, 4, 2), leader.Addr)
 	bad := eventoptsTestRequest(r.keys[0], modsVecEpoch, leader.Xuid, 5, 1)
-	bad[53] = 1
+	bad[53] = 2
 	r.hub.Handle(signed(bad[:eventoptsBase], r.keys[0]), leader.Addr)
 	r.hub.Handle(eventoptsTestRequest(r.keys[1], modsVecEpoch, leader.Xuid, 6, 1), leader.Addr) // signed with another player's key
 	if len(r.sock.sent) != before {
