@@ -11,6 +11,7 @@ package prereq
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -50,6 +51,16 @@ func DataDir() string {
 		return v
 	}
 	return "../../../data"
+}
+
+// LocalPath is where a test finds a local file that is not in Git and not under data/ (azimuth/, scratch/): with FH2MP_LOCAL_ROOT set, the path rel
+// inside that checkout (the one that has the files); else def, the place relative to the package that the test has always looked in. verify runs in a
+// clean worktree, which has none of those files, so it names the checkout that does.
+func LocalPath(def string, rel ...string) string {
+	if v := os.Getenv("FH2MP_LOCAL_ROOT"); v != "" {
+		return filepath.Join(append([]string{v}, rel...)...)
+	}
+	return def
 }
 
 func note(kind, test, reason string) {

@@ -8,7 +8,7 @@ import (
 )
 
 func TestIndentLikePython(t *testing.T) {
-	want, err := os.ReadFile("../../../../FH2MP/scratch/indent_expect.json")
+	want, err := os.ReadFile(prereq.LocalPath("../../../../FH2MP/scratch/indent_expect.json", "scratch", "indent_expect.json"))
 	if err != nil {
 		prereq.Missing(t, prereq.Data, "the Python reference output (scratch/, local, not in Git): %v", err)
 	}

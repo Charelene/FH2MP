@@ -9,6 +9,10 @@ cat > "$tmp/t.c" <<'C'
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 static void mem_copy(void *d, const void *s, size_t n) { memcpy(d, s, n); }
 #define INFLATE_ONLY
 #include "inflate.inc"
@@ -28,6 +32,9 @@ int main(int argc, char **argv)
         if (allocation[i] != 0xa5 || out[want+i] != 0xa5) return 2;
     }
     if (!ok) { free(allocation); return 1; }
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);   /* a Windows stdout is text: it would turn every 0x0a of the output into 0x0d 0x0a */
+#endif
     fwrite(out, 1, want, stdout);
     free(allocation);
     return 0;

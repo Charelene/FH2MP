@@ -2,9 +2,36 @@ package prereq
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestLocalPath(t *testing.T) {
+	t.Setenv("FH2MP_LOCAL_ROOT", "")
+	if got, want := LocalPath("../../../scratch/x.json", "scratch", "x.json"), "../../../scratch/x.json"; got != want {
+		t.Errorf("no FH2MP_LOCAL_ROOT: %q, want the default %q", got, want)
+	}
+	root := t.TempDir()
+	t.Setenv("FH2MP_LOCAL_ROOT", root)
+	if got, want := LocalPath("../../../scratch/x.json", "scratch", "x.json"), filepath.Join(root, "scratch", "x.json"); got != want {
+		t.Errorf("FH2MP_LOCAL_ROOT set: %q, want %q", got, want)
+	}
+	if got, want := LocalPath("d", "azimuth", "win1", "fh2mp", "gamedbRC.slt"), filepath.Join(root, "azimuth", "win1", "fh2mp", "gamedbRC.slt"); got != want {
+		t.Errorf("FH2MP_LOCAL_ROOT set: %q, want %q", got, want)
+	}
+}
+
+func TestDataDir(t *testing.T) {
+	t.Setenv("FH2MP_TEST_DATA_DIR", "")
+	if got, want := DataDir(), "../../../data"; got != want {
+		t.Errorf("no FH2MP_TEST_DATA_DIR: %q, want %q", got, want)
+	}
+	t.Setenv("FH2MP_TEST_DATA_DIR", "/somewhere/data")
+	if got, want := DataDir(), "/somewhere/data"; got != want {
+		t.Errorf("FH2MP_TEST_DATA_DIR set: %q, want %q", got, want)
+	}
+}
 
 func TestRequired(t *testing.T) {
 	cases := []struct {

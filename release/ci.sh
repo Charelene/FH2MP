@@ -60,10 +60,10 @@ if [ "$container" = 1 ]; then
     [ "$(basename "$engine")" = podman ] && opts+=(--userns=keep-id)
     # what the checks read from the environment goes in with them; the folders of the results and of the data are the same path inside
     for v in CI ENCORE_RESULTS_DIR ENCORE_COVERAGE ENCORE_REQUIRE_DB ENCORE_REQUIRE_DATA ENCORE_REQUIRE_CATALOG ENCORE_REQUIRE_OPS \
-             FH2MP_TEST_DATA_DIR FH2MP_TEST_PG_ADMIN_DSN FH2MP_TEST_CATALOG_DSN; do
+             FH2MP_TEST_DATA_DIR FH2MP_LOCAL_ROOT FH2MP_TEST_PG_ADMIN_DSN FH2MP_TEST_CATALOG_DSN; do
         [ -z "${!v:-}" ] || opts+=(-e "$v")
     done
-    for v in ENCORE_RESULTS_DIR FH2MP_TEST_DATA_DIR; do
+    for v in ENCORE_RESULTS_DIR FH2MP_TEST_DATA_DIR FH2MP_LOCAL_ROOT; do
         [ -z "${!v:-}" ] || opts+=(-v "${!v}:${!v}:Z")
     done
     exec "$engine" run "${opts[@]}" "$tag" release/ci.sh "${lanes[@]}"
@@ -193,6 +193,53 @@ race_default_check() {   # ci.sh's own check: the switch does what the header sa
     done
 }
 
+tool_works() {   # tool_works <python3|wine>: the tool is here and runs. On Windows python3 is often the Store's stub: on the PATH, but it exits 49 and runs nothing.
+    case "$1" in
+        python3) python3 -I -c 'import hmac, sqlite3, zipfile, zlib' >/dev/null 2>&1 ;;
+        wine) command -v wine >/dev/null 2>&1 && command -v wineserver >/dev/null 2>&1 ;;
+        *) command -v "$1" >/dev/null 2>&1 ;;
+    esac
+}
+
+needs_run() {   # needs_run <python3|wine> <step> <command...>: run, when the tool is here; unavailable when it is not, a failure where it is required
+    local tool=$1
+    shift
+    if tool_works "$tool" || require TOOLS; then
+        run "$@"
+    else
+        unavailable "$1" "no working $tool here, so this check did not run (ENCORE_REQUIRE_TOOLS=1 or CI=true makes that a failure)"
+    fi
+}
+
+tool_gate_check() {   # ci.sh's own check: needs_run runs the step, reports it unavailable or lets it fail, as the header says
+    local d got case_ dir tool want vars v
+    d=$(mktemp -d)
+    mkdir "$d/stub" "$d/real" "$d/winehalf" "$d/wine" "$d/none"
+    printf '#!/bin/sh\nexit 49\n' > "$d/stub/python3"      # the Windows Store's python3
+    printf '#!/bin/sh\nexit 0\n' > "$d/real/python3"
+    printf '#!/bin/sh\nexit 0\n' > "$d/winehalf/wine"
+    printf '#!/bin/sh\nexit 0\n' > "$d/wine/wine"
+    printf '#!/bin/sh\nexit 0\n' > "$d/wine/wineserver"
+    chmod +x "$d"/*/*
+    # <the folder that is the whole PATH> <tool> <what needs_run does> [VAR=value ...]
+    for case_ in "stub python3 unavailable" "real python3 ran" "none python3 unavailable" "winehalf wine unavailable" "wine wine ran" "none wine unavailable" \
+                 "stub python3 ran CI=true" "stub python3 ran ENCORE_REQUIRE_TOOLS=1" "stub python3 unavailable CI=true ENCORE_REQUIRE_TOOLS=0" \
+                 "real python3 ran CI=true" "none wine ran CI=true"; do
+        got=$(
+            read -r dir tool want vars <<< "$case_"
+            unset CI ENCORE_REQUIRE_TOOLS
+            for v in $vars; do export "$v"; done
+            run() { echo ran; }
+            unavailable() { echo unavailable; }
+            PATH="$d/$dir"
+            needs_run "$tool" step cmd
+        )
+        read -r dir tool want vars <<< "$case_"
+        [ "$got" = "$want" ] || { echo "needs_run: $case_: gave $got" >&2; rm -rf "$d"; return 1; }
+    done
+    rm -rf "$d"
+}
+
 lane_unit() {
     release_flow optional
     run "release versions" release/test_versions.sh
@@ -202,18 +249,19 @@ lane_unit() {
         unavailable "shim unit checks" "no C compiler (cc) here, so the pure shim checks did not run (ENCORE_REQUIRE_TOOLS=1 or CI=true makes that a failure)"
     fi
     run "ci race default" race_default_check
+    run "ci tool gate" tool_gate_check
     shim_tests_listed
 }
 
 unit_shim_checks() {   # the shim checks that need a C compiler and nothing else (the Wine ones are the shim lane)
-    run "shim sha256" shim/tests/test_sha256.sh
-    run "shim inflate" shim/tests/test_inflate.sh
+    needs_run python3 "shim sha256" shim/tests/test_sha256.sh
+    needs_run python3 "shim inflate" shim/tests/test_inflate.sh
     run "shim winsock owner" shim/tests/test_winsock_owner.sh
-    run "shim gamedb keep" shim/tests/test_gamedb_keep.sh
+    needs_run python3 "shim gamedb keep" shim/tests/test_gamedb_keep.sh
     run "shim session age" shim/tests/test_session_age.sh
     run "shim session switches" shim/tests/test_session_switches.sh
     run "shim health" shim/tests/test_health.sh
-    run "shim activity" shim/tests/test_activity.sh
+    needs_run wine "shim activity" shim/tests/test_activity.sh
     run "shim slice watch" shim/tests/test_slice_watch.sh
     run "shim heap watch" shim/tests/test_heap_watch.sh
     run "shim net watch" shim/tests/test_net_watch.sh
