@@ -8,8 +8,15 @@ history up to that point. A package comment like `(= server/x.py)` names the Pyt
     go build ./...
     go vet ./...
     gofmt -l .
-    go test -race ./...
+    go test ./...                 # what release/ci.sh go runs; FH2MP_GO_RACE=1 release/ci.sh go adds -race (needs cgo and a C compiler)
     GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o bin/fh2mp-server ./cmd/fh2mp-server
+
+A test that was not executed is not a passing test. A test that needs what a plain checkout lacks (a PostgreSQL, the game catalog database
+`fh2mp_cat`, the local `<repo>/data` folder) calls `internal/prereq`: it fails when the prerequisite is required (`CI=true` or
+`ENCORE_REQUIRE_DB`, `_CATALOG`, `_DATA` = 1; `=0` overrides CI) and is otherwise skipped as `UNAVAILABLE(<kind>)`, which `release/ci.sh` lists as
+unavailable (never as pass) on stderr and in `$ENCORE_RESULTS_DIR/summary.tsv`. `FH2MP_TEST_DATA_DIR` names a data folder elsewhere. The lanes
+`release/ci.sh traces` (trace replays), `catalog` (catalog database tests) and `release-flow` (private `ops/`) run those tests where their
+prerequisites exist.
 
 ## Reading guide
 - Game server: `cmd/fh2mp-server/main.go` (flags, env), then `internal/game/hub.go` (where a datagram goes), then `internal/game/world.go` (one world).
