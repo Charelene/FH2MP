@@ -286,6 +286,7 @@ unit_shim_checks() {   # the shim checks that need a C compiler and nothing else
     run "shim copy path" shim/tests/test_copy_path.sh
     run "shim dev badge" shim/tests/test_dev_badge.sh
     run "shim dev badge HUD" shim/tests/test_dev_badge_hud.sh
+    run "shim lms hud" shim/tests/test_lms_hud.sh   # Last Man Standing's HUD view: native, no Wine; no lane ran it before the "shim checks listed" check found it
 }
 
 # the Wine checks of the shim lane (shim/tests/test_<name>.sh), run side by side
