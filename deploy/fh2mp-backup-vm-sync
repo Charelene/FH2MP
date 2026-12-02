@@ -1,0 +1,83 @@
+#!/bin/bash
+# Copies /var/backups/fh2mp to the backup VM (fh2mp-backup-vm.timer, hourly; installed as /etc/fh2mp/backup-ssh/sync.sh, run as root) and
+# keeps the history there: the 2 newest base backups with the WAL from the older of them (4 do not fit the 50 GB VM), the 2 newest daily and 2 newest weekly dumps.
+# The VM's account runs rsync only (rrsync), so its retention is applied from here: a listing, then a delete of exactly those paths from an
+# empty tree. Nothing is deleted on the VM by the copy itself. After a finished copy $root/.synced is set to its start: fh2mp-backup then
+# removes here what the VM has, except the newest of each kind.
+# FH2MP_BACKUP_ROOT and the local FH2MP_BACKUP_DEST override are for tests.
+# The systemd unit reads the remote destination from the host-local sync.env file.
+set -euo pipefail
+root=${FH2MP_BACKUP_ROOT:-/var/backups/fh2mp}
+dest=${FH2MP_BACKUP_DEST:-}
+if [ -z "$dest" ]; then
+  dest=${FH2MP_BACKUP_REMOTE_DEST:?Set FH2MP_BACKUP_REMOTE_DEST in /etc/fh2mp/backup-ssh/sync.env}
+fi
+keep_base=2; keep_daily=2; keep_weekly=2
+key=/etc/fh2mp/backup-ssh
+r() {
+  if [ -n "${FH2MP_BACKUP_DEST:-}" ]; then
+    rsync "$@"
+  else
+    rsync -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$key/known_hosts -i $key/id_ed25519" "$@"
+  fi
+}
+if [ -z "${FH2MP_BACKUP_ROOT:-}" ]; then
+  findmnt --mountpoint "$root" >/dev/null
+  exec 9>/run/lock/fh2mp-backup/backup.lock   # waits for a running backup: only finished files are copied
+  flock 9
+fi
+for part in base dumps wal; do
+  test -d "$root/$part"
+  test -n "$(find "$root/$part" -type f -print -quit)"
+done
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# The VM's retention, counted over what the VM has and what this host has (what the copy brings): run before the copy as well, so a full VM
+# makes room for the new files first (2026-11-29: the VM filled up with the history the old mirror had, and the copy, which came first, failed
+# with "No space left on device" before any retention could run). -> 1 when the VM's folder cannot be listed.
+retain_vm() {
+  local listing paths bases nb oldest first w n kind keep dumps nd d b
+  local -a gone=()
+  listing=$(r -r --list-only "$dest/") || return 1
+  paths=$({ printf '%s\n' "$listing" | awk '{print $NF}'; (cd "$root" && find base dumps wal -mindepth 1 -maxdepth 1 ! -name '*.tmp'); } | sort -u)
+  bases=$(printf '%s\n' "$paths" | grep -E '^base/[0-9]{8}T[0-9]{6}Z$' || true)
+  nb=$(printf '%s\n' "$bases" | grep -c . || true)
+  if [ "$nb" -gt "$keep_base" ]; then
+    for b in $(printf '%s\n' "$bases" | head -n $((nb - keep_base))); do gone+=("/$b/***"); done
+  fi
+  oldest=$(printf '%s\n' "$bases" | tail -n "$keep_base" | head -n1)
+  rm -f "$tmp/backup_history_name"
+  if [ -n "$oldest" ] && { cp "$root/$oldest/backup_history_name" "$tmp/" 2>/dev/null || r -q "$dest/$oldest/backup_history_name" "$tmp/" 2>/dev/null; }; then
+    first=$(cut -c1-24 "$tmp/backup_history_name")
+    for w in $(printf '%s\n' "$paths" | grep -E '^wal/[0-9A-F]{24}' || true); do
+      n=${w#wal/}
+      [[ "${n:0:24}" < "$first" ]] && gone+=("/$w")
+    done
+  fi
+  for kind in daily weekly; do
+    keep=$(eval echo \$keep_$kind)
+    dumps=$(printf '%s\n' "$paths" | grep -E "^dumps/$kind-[0-9]{8}T[0-9]{6}Z\.dump$" || true)
+    nd=$(printf '%s\n' "$dumps" | grep -c . || true)
+    if [ "$nd" -gt "$keep" ]; then
+      for d in $(printf '%s\n' "$dumps" | head -n $((nd - keep))); do gone+=("/$d" "/$d.sha256"); done
+    fi
+  done
+  if [ ${#gone[@]} -gt 0 ]; then
+    mkdir -p "$tmp/empty/base" "$tmp/empty/wal" "$tmp/empty/dumps"
+    { echo "+ /base/"; echo "+ /wal/"; echo "+ /dumps/"; printf '+ %s\n' "${gone[@]}"; echo "- *"; } > "$tmp/filter"
+    r -r --delete --filter="merge $tmp/filter" "$tmp/empty/" "$dest/"
+  fi
+  removed=$((removed + ${#gone[@]})); kept_base=$(( nb < keep_base ? nb : keep_base )); kept_from=${oldest#base/}
+}
+
+removed=0; kept_base=0; kept_from=; listed=1
+retain_vm || listed=0   # room first
+start=$(date +%s)
+r -rt --partial-dir=.rsync-partial --exclude='*.tmp' --exclude='*.partial' --exclude='/.synced' "$root/" "$dest/"
+touch -d "@$start" "$root/.synced"
+if [ $listed = 0 ] || ! retain_vm; then
+  echo "backup VM: copied, but its folder cannot be listed (its account must allow reads): its retention is not applied" >&2
+  exit 1
+fi
+echo "backup VM: copied; removed $removed old path(s) there; it keeps $kept_base base backup(s) from $kept_from"

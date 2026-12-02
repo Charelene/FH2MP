@@ -49,7 +49,7 @@ func cleanList(l []*Notification) []any {
 func TestMatchesPython(t *testing.T) {
 	raw, err := os.ReadFile("../../testdata/notif.json")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal("the frozen fixture is part of the repository:", err)
 	}
 	want, err := pyjson.Parse(string(raw))
 	if err != nil {

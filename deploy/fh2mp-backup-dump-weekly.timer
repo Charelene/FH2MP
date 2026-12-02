@@ -1,0 +1,9 @@
+[Unit]
+Description=FH2MP weekly database dump
+[Timer]
+OnCalendar=Sun *-*-* 03:20:00
+Persistent=true
+RandomizedDelaySec=60
+Unit=fh2mp-backup-dump@weekly.service
+[Install]
+WantedBy=timers.target

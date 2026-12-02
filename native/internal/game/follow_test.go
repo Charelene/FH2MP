@@ -15,7 +15,7 @@ func TestAPrivateGamesMemberFollowsIntoThePopulatedWorld(t *testing.T) {
 	clk := &fakeClock{t: 1000.0}
 	cat, err := catalog.Load()
 	if err != nil {
-		t.Skip("catalog not available:", err)
+		t.Fatal("the embedded catalog does not load:", err)
 	}
 	hub, err := NewHub(HubConfig{Clock: clk, Rng: pyrand.New(1), Sock: &fakeSock{clk: clk}, Out: NewLogOut(func(string) error { return nil }),
 		Catalog: cat, CtlSend: func([]byte, Addr) {}, Sinks: &Sinks{}})

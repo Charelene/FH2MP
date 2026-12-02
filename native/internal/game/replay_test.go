@@ -12,6 +12,7 @@ import (
 
 	"fh2mp/internal/catalog"
 	"fh2mp/internal/diag"
+	"fh2mp/internal/prereq"
 	"fh2mp/internal/pyrand"
 )
 
@@ -71,14 +72,15 @@ func runTrace(t *testing.T, name string, seed uint64) { runTraceN(t, name, seed,
 func runTraceN(t *testing.T, name string, seed uint64, workers int) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "game_"+name+".json"))
 	if err != nil {
-		t.Skip("trace not recorded:", err)
+		t.Fatal("the recorded trace is part of the repository:", err)
 	}
 	var tr trace
 	if err := json.Unmarshal(raw, &tr); err != nil {
 		t.Fatal(err)
 	}
-	// The traces were recorded with the local data files (<repo>/data, not in the public repository): without them the comparison is skipped.
-	data := filepath.Join("..", "..", "..", "data")
+	// The traces were recorded with the local data files (<repo>/data, not in the public repository; FH2MP_TEST_DATA_DIR names another folder): without them
+	// the test is UNAVAILABLE (a failure under ENCORE_REQUIRE_DATA=1 or CI=true, see internal/prereq), never a pass.
+	data := prereq.DataDir()
 	need := []string{filepath.Join(data, "trafficcars.txt")}
 	for _, v := range tr.Env {
 		if v == "@gamedata" {
@@ -87,7 +89,7 @@ func runTraceN(t *testing.T, name string, seed uint64, workers int) {
 	}
 	for _, f := range need {
 		if _, err := os.Stat(f); err != nil {
-			t.Skip("local data file missing:", f)
+			prereq.Missing(t, prereq.Data, "local data file missing: %s", f)
 		}
 	}
 	t.Setenv("FH2MP_CLOCK_OFFSET_MS", "5000000")

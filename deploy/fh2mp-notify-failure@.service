@@ -1,0 +1,18 @@
+# Posts one Discord message when a backup unit fails: OnFailure=fh2mp-notify-failure@%N.service in fh2mp-backup-vm.service,
+# fh2mp-backup-base.service and fh2mp-backup-dump@.service. %i is the failed unit (without .service). Uses the monitor's
+# webhook (FH2MP_MONITOR_DISCORD: /etc/fh2mp/monitor.env, overridden by the Go monitor's /etc/fh2mp/monitor-host.env once that
+# exists) but not the monitor itself, so it still alerts when the monitor is broken.
+[Unit]
+Description=FH2MP: Discord alert that %i failed
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=-/etc/fh2mp/monitor.env
+EnvironmentFile=-/etc/fh2mp/monitor-host.env
+ExecStart=/usr/local/sbin/fh2mp-notify-failure %i
+TimeoutStartSec=60
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true

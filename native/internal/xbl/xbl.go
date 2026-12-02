@@ -128,6 +128,7 @@ type Ticket struct {
 	Xuid         string
 	At           float64
 	Lobby        string
+	Joined       bool // its first confirmed join has already been observed
 }
 
 // LobbyKey identifies the set of lobbies players share: the same hopper, game-server image set and location.
@@ -820,6 +821,11 @@ func (s *Server) putSession(path string, body []byte, xuid string) (int, pyjson.
 	}
 	s.sessions[lk] = rec
 	if wroteSelf {
+		if !qos && isActive(rec.Members.m[xuid]) && (cur == nil || !isActive(cur.Members.m[xuid])) {
+			if elapsed, matched := s.matchJoinMillis(rec, xuid); matched {
+				matchLog.Info(fmt.Sprintf("match.join_duration at=%d ms=%d", int64(s.Now()), elapsed))
+			}
+		}
 		s.playing[xuid] = lk
 		if h := s.holds[xuid]; h != nil && h.Private && rec.World != "" && strings.EqualFold(h.ID, rec.World) {
 			delete(s.holds, xuid) // the invited player is in the private game now: its seat lease is used up
@@ -1820,6 +1826,30 @@ func (s *Server) CreateTicket(path string, body []byte, xuid string) (int, pyjso
 	s.tickets[tid] = &Ticket{Scid: scid, Hopper: hopper, Ref: ref, Attrs: attrs, Preserve: preserve, Xuid: xuid, At: s.Now()}
 	// The game polls a ticket every 5000 ms whatever waitTime says; it is telemetry only.
 	return 200, pyjson.Obj{{K: "ticketId", V: tid}, {K: "waitTime", V: int64(0)}}
+}
+
+// matchJoinMillis consumes the newest matching ticket's first join. The caller holds the lock.
+func (s *Server) matchJoinMillis(target *Session, xuid string) (int64, bool) {
+	now := s.Now()
+	var latest *Ticket
+	var latestID string
+	for id, t := range s.tickets {
+		preserve, _ := t.Preserve.(string)
+		if xuid == "" || t.Xuid != xuid || strings.EqualFold(preserve, "always") ||
+			t.Lobby == "" || !strings.EqualFold(t.Lobby, target.Name) ||
+			!strings.EqualFold(t.Scid, target.Scid) || now < t.At ||
+			now-t.At > TicketSeconds || s.lookup(t.Scid, t.Lobby) != target {
+			continue
+		}
+		if latest == nil || t.At > latest.At || t.At == latest.At && id > latestID {
+			latest, latestID = t, id
+		}
+	}
+	if latest == nil || latest.Joined {
+		return 0, false
+	}
+	latest.Joined = true
+	return int64((now - latest.At) * 1000), true
 }
 
 // GetTicket answers a matchmaking GET: (status, body or nil).

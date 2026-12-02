@@ -1,0 +1,147 @@
+#!/bin/bash
+# FH2MP database backups (run as the postgres user by the systemd timers; see docs/ops.md).
+#   fh2mp-backup dump daily|weekly          logical dump (pg_dump -Fc, state only: the `game` catalog is rebuilt from a game install)
+#   fh2mp-backup base                       physical base backup + WAL archive pruning (the basis of point-in-time recovery)
+#   fh2mp-backup prune                      apply the retention now
+#   fh2mp-backup list                       what exists
+# This volume is a staging area since 2026-11-28: fh2mp-backup-vm-sync copies it to the backup VM every hour and the VM keeps the history
+# (2 base backups with their WAL, 2 daily and 2 weekly dumps). Once the VM has a file (older than $root/.synced, the start of the last
+# finished copy), only the newest of its kind stays here: one base backup and the WAL since it, one daily and one weekly dump. Before the first
+# finished copy (no .synced) the old local retention applies: the latest daily dump, weekly dumps 14 days, 4 base backups.
+# Dated one-off backup folders next to them go after 7 days. If /etc/fh2mp/offsite.sh exists it is called with every new file.
+# Room first: a new dump or base backup is written beside the one it replaces. When it would not fit under FH2MP_BACKUP_DISK_LIMIT (default
+# 85, the monitor's limit), the one it replaces goes first.
+# FH2MP_BACKUP_ROOT: another folder, no lock (tests).
+set -euo pipefail
+cd /                       # a timer or a shell may start us in a directory the postgres user cannot read
+root=${FH2MP_BACKUP_ROOT:-/var/backups/fh2mp}
+if [ -z "${FH2MP_BACKUP_ROOT:-}" ]; then
+  exec 9>/run/lock/fh2mp-backup/backup.lock   # one of: a backup, a pruning, the copy to the VM (/etc/tmpfiles.d/fh2mp-backup-lock.conf)
+  flock 9
+fi
+db=${FH2MP_BACKUP_DB:-fh2mp}
+keep_daily=1; keep_weekly=2; keep_base=4; max_age_days=7
+age_minutes_daily=2880; age_minutes_weekly=20160
+disk_limit=${FH2MP_BACKUP_DISK_LIMIT:-85}
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p "$root/dumps" "$root/base" "$root/wal"
+
+prune_age() { # nothing older than its limit: dumps by kind, and the dated one-off folders (deploy / fix backups) beside dumps, base and wal
+  for kind in daily weekly; do
+    find "$root/dumps" -maxdepth 1 -type f -name "$kind-*.dump" -mmin +"$(eval echo \$age_minutes_$kind)" -delete
+  done
+  find "$root/dumps" -maxdepth 1 -type f -name '*.dump.sha256' | while read -r s; do [ -f "${s%.sha256}" ] || rm -f "$s"; done
+  find "$root" -maxdepth 1 -mindepth 1 -type d -name '*-20[0-9][0-9]*' -mtime +"$max_age_days" -exec rm -rf -- {} + ||
+    echo "prune: could not remove an expired folder under $root (owned by another user?); dump and base backups are unaffected" >&2
+}
+
+offsite() { [ -x /etc/fh2mp/offsite.sh ] && /etc/fh2mp/offsite.sh "$1" || true; }
+fits() { # fits <bytes>: the volume holding $root stays under disk_limit percent with <bytes> more on it
+  local size used
+  read -r size used < <(df -B1 --output=size,used "$root" | tail -n1)
+  [ $(( (used + $1) * 100 )) -lt $(( size * disk_limit )) ]
+}
+prune() { # prune <glob-prefix> <keep>
+  ls -1t "$root/dumps/$1"-*.dump 2>/dev/null | tail -n +$(($2 + 1)) | xargs -r rm -f --
+}
+on_vm() { # on_vm <path>: the backup VM has it (it is older than the start of the last finished copy)
+  [ -f "$root/.synced" ] && [ "$1" -ot "$root/.synced" ]
+}
+wal_before() { # wal_before <base dir>: the archived WAL files older than that base backup's start
+  local h; h=$(cat "$1/backup_history_name")
+  { pg_archivecleanup -n "$root/wal" "$h"; pg_archivecleanup -n -x .zst "$root/wal" "$h"; } 2>/dev/null |
+    while read -r f; do case $f in /*) echo "$f" ;; *) echo "$root/wal/$f" ;; esac; done
+}
+prune_staged() { # with the VM keeping the history: the newest of each kind stays, and whatever the VM does not have yet
+  local gone=0 newest b f d
+  newest=$(ls -1dt "$root"/base/*/ 2>/dev/null | head -n1 || true)
+  for b in $(ls -1dt "$root"/base/*/ 2>/dev/null | tail -n +2); do
+    if on_vm "$b"; then rm -rf -- "$b"; gone=$((gone + 1)); fi
+  done
+  if [ -n "$newest" ]; then
+    oldest=$(ls -1dt "$root"/base/*/ | tail -n1)
+    for f in $(wal_before "$oldest"); do
+      if on_vm "$f"; then rm -f -- "$f"; gone=$((gone + 1)); fi
+    done
+  fi
+  for kind in daily weekly; do
+    for d in $(ls -1t "$root/dumps/$kind"-*.dump 2>/dev/null | tail -n +2); do
+      if on_vm "$d"; then rm -f -- "$d" "$d.sha256"; gone=$((gone + 1)); fi
+    done
+  done
+  echo "prune: $gone file(s) the backup VM has removed here; kept the newest base backup and dump of each kind and what the VM lacks"
+}
+retain() { # retain dump <kind> | base: the staging retention once the VM copy runs, else the local one
+  if [ -f "$root/.synced" ]; then
+    prune_staged
+  elif [ "$1" = dump ]; then
+    prune "$2" "$(eval echo \$keep_$2)"
+  else
+    ls -1dt "$root"/base/*/ | tail -n +$((keep_base + 1)) | xargs -r rm -rf --
+    oldest=$(ls -1dt "$root"/base/*/ | tail -n1)
+    pg_archivecleanup "$root/wal" "$(cat "$oldest/backup_history_name")"            # segments archived before compression
+    pg_archivecleanup -x .zst "$root/wal" "$(cat "$oldest/backup_history_name")"    # zstd-compressed segments (fh2mp-archive-wal)
+  fi
+}
+
+case ${1:-} in
+  dump)
+    kind=${2:?daily|weekly}
+    out="$root/dumps/$kind-$stamp.dump"
+    keep=$(eval echo \$keep_$kind)
+    last=$(ls -1t "$root/dumps/$kind"-*.dump 2>/dev/null | head -n1 || true)
+    need=$([ -n "$last" ] && stat -c %s "$last" || echo 0)
+    if ! fits "$need"; then
+      prune "$kind" $((keep - 1))
+      echo "dump: removed the $kind dump(s) beyond $((keep - 1)) first: a new one of $((need >> 20)) MB would put $root over ${disk_limit}%"
+    fi
+    pg_dump -Fc --schema=public -f "$out.tmp" "$db"
+    pg_restore --list "$out.tmp" >/dev/null                 # a dump we cannot read back is not a backup
+    mv "$out.tmp" "$out"
+    sha256sum "$out" > "$out.sha256"
+    retain dump "$kind"
+    ls -1 "$root"/dumps/*.sha256 2>/dev/null | while read -r s; do [ -f "${s%.sha256}" ] || rm -f "$s"; done
+    prune_age
+    offsite "$out"
+    echo "dump: $out ($(du -h "$out" | cut -f1))"
+    ;;
+  base)
+    out="$root/base/$stamp"
+    last=$(ls -1dt "$root"/base/*/ 2>/dev/null | head -n1 || true)
+    need=$([ -n "$last" ] && du -sb "$last" | cut -f1 || echo 0)
+    if ! fits "$need" && [ "$(ls -1d "$root"/base/*/ 2>/dev/null | wc -l)" -ge "$keep_base" ]; then
+      ls -1dt "$root"/base/*/ | tail -n +"$keep_base" | xargs -r rm -rf --
+      echo "base backup: removed the oldest beyond $((keep_base - 1)) first: a new one of $((need >> 20)) MB would put $root over ${disk_limit}%"
+    fi
+    pg_basebackup -D "$out" -Ft -z -X none -c fast -l "fh2mp-$stamp"
+    # the .backup history file the server archived for this base backup tells which WAL it needs
+    for _ in $(seq 1 30); do
+      hist=$(ls -1t "$root"/wal/*.backup 2>/dev/null | head -n1 || true)
+      [ -n "$hist" ] && grep -q "fh2mp-$stamp" "$hist" && break
+      sleep 2
+    done
+    cp "$hist" "$out/backup_history"
+    basename "$hist" > "$out/backup_history_name"
+    sha256sum "$out"/*.tar.gz > "$out/sha256"
+    retain base
+    prune_age
+    offsite "$out"
+    echo "base backup: $out ($(du -sh "$out" | cut -f1)); WAL archive $(ls "$root/wal" | wc -l) files"
+    ;;
+  prune)
+    if [ -f "$root/.synced" ]; then
+      prune_staged
+    else
+      for kind in daily weekly; do prune "$kind" "$(eval echo \$keep_$kind)"; done
+    fi
+    ls -1 "$root"/dumps/*.sha256 2>/dev/null | while read -r s; do [ -f "${s%.sha256}" ] || rm -f "$s"; done
+    prune_age
+    ;;
+  list)
+    echo "dumps:"; ls -lh "$root"/dumps/*.dump 2>/dev/null | awk '{print "  " $5 "  " $9}'
+    echo "base backups:"; ls -1d "$root"/base/*/ 2>/dev/null | sed 's/^/  /'
+    echo "WAL archive: $(ls "$root/wal" 2>/dev/null | wc -l) files, $(du -sh "$root/wal" 2>/dev/null | cut -f1)"
+    if [ -f "$root/.synced" ]; then echo "backup VM: last finished copy started $(date -u -r "$root/.synced" '+%Y-%m-%d %H:%M UTC')"; fi
+    ;;
+  *) sed -n '2,6p' "$0"; exit 2 ;;
+esac

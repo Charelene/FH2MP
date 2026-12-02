@@ -3,7 +3,7 @@
 # workflow (.github/workflows/release.yml) build and sign the shim, take Encore's files (release/launcher.json), sign the manifest and create the
 # GitHub release (pre-release if the tag has a '-').
 #   release/publish.sh v1.0.0-rc1
-# A hotfix (release/versions.sh) is published from its hotfix/X.Y branch: ops/ship-hotfix.sh; a full release from develop: ops/ship.sh.
+# A hotfix (release/versions.sh) is published from its hotfix/X.Y branch: release/ship-hotfix.sh; a full release from develop: release/ship.sh.
 # Requires a clean, already committed tree; never stages or commits files.
 # Asks once before anything leaves this machine (ship.sh forwards its tag confirmation).
 # Needs: gh (logged in), Go (native/cmd/fh2mp-release, release/reltool.sh), the signing key at ~/.config/fh2mp-release/signing.key.
@@ -51,7 +51,7 @@ git push origin HEAD
 
 echo "== checks: ci.yml on $release_head"
 # The commit's own ci.yml run decides (release/ci.sh in the image GitHub and `release/ci.sh --container` share). This machine does not
-# run the suites any more, so its Python, Wine or PostgreSQL cannot pass or fail a release that GitHub would judge differently.
+# run the suites any more, so its Wine, Go or PostgreSQL cannot pass or fail a release that GitHub would judge differently.
 id=
 for _ in $(seq 60); do
   id=$(gh run list --workflow ci.yml --commit "$release_head" --event push --limit 1 --json databaseId -q '.[0].databaseId' 2>/dev/null || true)

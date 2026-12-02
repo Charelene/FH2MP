@@ -1,0 +1,24 @@
+#!/bin/sh
+# fh2mp-notify-failure <unit>: one Discord message saying <unit> failed, with its result and exit status. Run by
+# fh2mp-notify-failure@.service (OnFailure= of the backup units). Sends no log lines: the journal command is in the message.
+# FH2MP_MONITOR_DISCORD comes from /etc/fh2mp/monitor.env (or monitor-host.env), loaded by the unit.
+set -u
+unit=${1:?unit}
+case $unit in *.*) ;; *) unit=$unit.service ;; esac
+case $unit in *[!A-Za-z0-9@._:-]*) echo "fh2mp-notify-failure: bad unit name" >&2; exit 2 ;; esac
+if [ -z "${FH2MP_MONITOR_DISCORD:-}" ]; then
+  echo "fh2mp-notify-failure: FH2MP_MONITOR_DISCORD is not set; $unit failed, nothing sent" >&2
+  exit 1
+fi
+result=$(systemctl show -p Result --value "$unit" 2>/dev/null)
+status=$(systemctl show -p ExecMainStatus --value "$unit" 2>/dev/null)
+host=$(hostname -s)
+text="**ALERT** \`$unit\` failed on $host (result ${result:-unknown}, exit ${status:-?}). Check: \`journalctl -u $unit -n 50\`"
+body=$(printf '{"content":"%s","allowed_mentions":{"parse":[]}}' "$text")
+for try in 1 2; do
+  code=$(printf '%s' "$body" | curl -sS -o /dev/null -w '%{http_code}' --max-time 20 \
+    -H 'Content-Type: application/json' -H 'User-Agent: fh2mp-notify-failure' --data-binary @- "$FH2MP_MONITOR_DISCORD") || code=000
+  case $code in 2??) exit 0 ;; 429) sleep 5 ;; *) break ;; esac
+done
+echo "fh2mp-notify-failure: webhook answered HTTP $code; alert for $unit not delivered" >&2
+exit 1

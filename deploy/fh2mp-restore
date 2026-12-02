@@ -1,0 +1,78 @@
+#!/bin/bash
+# Restore FH2MP data (run as root or postgres on the database host; see docs/ops.md).
+#   fh2mp-restore dump <file.dump> <dbname> [--force]
+#       Restores a logical dump into database <dbname> (created if missing; --force drops an existing one first) and prints row counts.
+#       Restoring into a scratch name first is the safe way to look at a backup. To replace production: stop fh2mp-lsp, take a fresh
+#       dump, `fh2mp-restore dump <file> fh2mp --force`, load the game catalog again (tools/load_gamedata_pg.py), start fh2mp-lsp.
+#   fh2mp-restore pitr "<YYYY-MM-DD HH:MM:SS UTC>" [port]
+#       Point-in-time recovery into a THROWAWAY cluster (default port 5499, /var/lib/fh2mp-restore): latest base backup before that
+#       time + archived WAL up to it. Inspect with psql -p 5499 -d fh2mp, then `fh2mp-restore drop-pitr`. To make it production, dump it
+#       (pg_dump -Fc -p 5499) and restore the dump as above: that keeps the live cluster's history intact.
+#   fh2mp-restore drop-pitr
+set -euo pipefail
+root=/var/backups/fh2mp
+as_pg() { if [ "$(id -u)" = 0 ]; then sudo -u postgres "$@"; else "$@"; fi; }
+bin=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n1)
+
+counts() { as_pg psql -X -d "$1" -Atc "select 'players='||(select count(*) from players)||' scores='||(select count(*) from score_submissions)||' ghosts='||(select count(*) from score_ghosts)||' designs='||(select count(*) from ugc_versioned)||' notifications='||(select count(*) from notifications)"; }
+
+case ${1:-} in
+  dump)
+    f=${2:?dump file}; name=${3:?database name}
+    [ -f "${f}.sha256" ] && (cd "$(dirname "$f")" && sha256sum -c "$(basename "$f").sha256")
+    if as_pg psql -X -Atc "select 1 from pg_database where datname='$name'" | grep -q 1; then
+      [ "${4:-}" = "--force" ] || { echo "database $name exists; use --force to drop it first" >&2; exit 1; }
+      as_pg psql -X -c "drop database \"$name\" with (force)"
+    fi
+    as_pg psql -X -c "create database \"$name\" owner fh2mp"
+    as_pg pg_restore --clean --if-exists --no-owner --role=fh2mp -d "$name" "$f"
+    as_pg psql -X -d "$name" -c "grant all on all tables in schema public to fh2mp; grant all on all sequences in schema public to fh2mp" >/dev/null
+    echo "restored $f into $name: $(counts "$name")"
+    ;;
+  pitr)
+    target=${2:?target time}; port=${3:-5499}; dir=/var/lib/fh2mp-restore
+    [ -e "$dir" ] && { echo "$dir exists; run drop-pitr first" >&2; exit 1; }
+    base=""
+    for b in $(ls -1d "$root"/base/*/ | sort -r); do
+      t=$(basename "$b"); ts=$(date -u -d "${t:0:4}-${t:4:2}-${t:6:2} ${t:9:2}:${t:11:2}:${t:13:2} UTC" +%s)
+      if [ "$ts" -le "$(date -u -d "$target" +%s)" ]; then base=$b; break; fi
+    done
+    [ -n "$base" ] || { echo "no base backup older than $target" >&2; exit 1; }
+    echo "using base backup $base"
+    install -d -o postgres -g postgres -m 700 "$dir"
+    as_pg tar -xzf "$base/base.tar.gz" -C "$dir"
+    [ -f "$base/pg_wal.tar.gz" ] && as_pg tar -xzf "$base/pg_wal.tar.gz" -C "$dir/pg_wal"
+    # Debian keeps postgresql.conf / pg_hba.conf outside the data directory, so a base backup does not contain them
+    conf=$(ls -d /etc/postgresql/*/main | sort -V | tail -n1)
+    as_pg bash -c "cat > $dir/postgresql.conf" <<CONF
+hba_file = '$conf/pg_hba.conf'
+ident_file = '$conf/pg_ident.conf'
+shared_buffers = 128MB
+CONF
+    as_pg bash -c "cat >> $dir/postgresql.auto.conf" <<CONF
+restore_command = '/usr/local/sbin/fh2mp-restore-wal %f %p'
+recovery_target_time = '$target'
+recovery_target_action = 'promote'
+port = $port
+archive_mode = off
+listen_addresses = ''
+unix_socket_directories = '/tmp'
+CONF
+    as_pg touch "$dir/recovery.signal"
+    as_pg "$bin/pg_ctl" -D "$dir" -l "$dir/restore.log" -w start
+    # the server accepts connections while it is still replaying WAL; wait until it reached the target and was promoted
+    for _ in $(seq 1 180); do
+      [ "$(as_pg psql -X -h /tmp -p "$port" -d postgres -Atc 'select pg_is_in_recovery()' 2>/dev/null)" = "f" ] && break
+      sleep 1
+    done
+    [ "$(as_pg psql -X -h /tmp -p "$port" -d postgres -Atc 'select pg_is_in_recovery()')" = "f" ] \
+      || { echo "recovery did not finish; see $dir/restore.log" >&2; exit 1; }
+    echo "recovered cluster is up on socket /tmp port $port: psql -h /tmp -p $port -d fh2mp"
+    ;;
+  drop-pitr)
+    dir=/var/lib/fh2mp-restore
+    [ -d "$dir" ] && { as_pg "$bin/pg_ctl" -D "$dir" -m immediate stop || true; rm -rf "$dir"; }
+    echo "removed $dir"
+    ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
+esac

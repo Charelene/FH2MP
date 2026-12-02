@@ -253,7 +253,7 @@ var (
 // ValidatePolicies is the start-up check Python does at import time.
 func ValidatePolicies() error {
 	switch PartPolicy {
-	case "fix", "kick", "fix+kick", "log", "off":
+	case "fix", "kick", "fix+kick", "log", "off", "event":
 	default:
 		return fmt.Errorf("invalid FH2MP_PART_POLICY")
 	}

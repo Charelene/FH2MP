@@ -1,0 +1,26 @@
+{
+  "allow": [
+    {
+      "rule": "T3",
+      "path": "native/internal/prereq/prereq.go",
+      "test": "func Missing",
+      "reason": "the designed UNAVAILABLE helper: Missing skips with the reason UNAVAILABLE(<kind>) only when the prerequisite is not required, and fails (t.Fatalf on the line before) under CI=true or ENCORE_REQUIRE_<KIND>=1; the skip is counted by encorectl verify and release/ci.sh as unavailable, never as a pass, and replaces about 120 quiet t.Skip calls (TestRequired covers the CI and switch matrix)"
+    }
+  ],
+  "guarded": [
+    {
+      "path": "native/**/testdata/**",
+      "reason": "recorded traces, fixtures and expected values of the Go server tests: they must never be regenerated or edited quietly from the implementation under test; a change needs a Test-change trailer naming the file and why the old value was wrong"
+    },
+    {
+      "path": "shim/tests/vectors/**",
+      "reason": "the shim's test vectors (expected wire bytes and text): their expected values must never be regenerated quietly (FH2MP_WRITE_VECTORS=1 of the Go tests included; see shim/tests/VECTORS.md); a change needs a Test-change trailer naming the file and why the old value was wrong"
+    },
+    {
+      "path": "native/internal/game/replay_test.go",
+      "begin": "The traces were recorded when King and Infection lasted",
+      "end": "hub, err := NewHub[(]HubConfig",
+      "reason": "the trace replay pins 12 production switches to legacy values (TagModes seconds, CarPolicy, Reliable, StartResend, PopFreeRoam, RtClassMode, StandinStock, EventCarLook, CarselPickedBeforeStart, CarselLateRelease, RaceFlagClear, EventFlowV2; commits 6b1669a to 93d3b59), so the recorded traces do not test the shipped defaults. Kept guarded until the owner decides to re-record the traces or to accept the legacy values; any change to the block needs a Test-change trailer"
+    }
+  ]
+}

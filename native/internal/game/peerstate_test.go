@@ -22,7 +22,7 @@ func newStateRig(t *testing.T) *stateRig {
 	r := &stateRig{clk: &fakeClock{t: 1000}}
 	cat, err := catalog.Load()
 	if err != nil {
-		t.Skip("catalog not available:", err)
+		t.Fatal("the embedded catalog does not load:", err)
 	}
 	out := NewLogOut(func(chunk string) error {
 		r.log = append(r.log, strings.Split(strings.TrimRight(chunk, "\n"), "\n")...)

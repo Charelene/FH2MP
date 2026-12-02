@@ -1,0 +1,7 @@
+[Unit]
+OnFailure=fh2mp-notify-failure@%N.service
+Description=FH2MP physical base backup + WAL pruning
+[Service]
+Type=oneshot
+User=postgres
+ExecStart=/usr/local/sbin/fh2mp-backup base

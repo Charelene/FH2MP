@@ -18,7 +18,7 @@ const packCar = 9000
 func TestPackCarOnItsBaseCarsBodyIsANormalCar(t *testing.T) {
 	cat, err := catalog.Load()
 	if err != nil {
-		t.Skip("catalog not available:", err)
+		t.Fatal("the embedded catalog does not load:", err)
 	}
 	tables := cat.Clone().Parts
 	path := filepath.Join(t.TempDir(), "gamedbRC.slt")

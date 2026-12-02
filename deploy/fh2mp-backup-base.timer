@@ -1,0 +1,8 @@
+[Unit]
+Description=FH2MP daily base backup
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=60
+[Install]
+WantedBy=timers.target

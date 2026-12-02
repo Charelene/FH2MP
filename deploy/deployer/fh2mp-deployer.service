@@ -1,0 +1,27 @@
+[Unit]
+Description=FH2MP deployer: branches of the repository onto the DEV stack for the website panel's Deploy page (native/cmd/fh2mp-deployer)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=fh2mpdeploy
+Group=fh2mpdeploy
+EnvironmentFile=/etc/fh2mp/deployer.env
+# the go command fetches the toolchain a branch's go.mod asks for (GOTOOLCHAIN=auto, checked against the Go checksum database)
+Environment=HOME=/var/lib/fh2mp-deployer
+Environment=GOPATH=/var/lib/fh2mp-deployer/go
+Environment=GOCACHE=/var/lib/fh2mp-deployer/cache/go-build
+Environment=GOMODCACHE=/var/lib/fh2mp-deployer/cache/go-mod
+Environment=GOTOOLCHAIN=auto
+ExecStart=/opt/fh2mp-deployer/fh2mp-deployer
+Restart=on-failure
+RestartSec=5
+# sudo (systemctl restart of the two dev units, /etc/sudoers.d/fh2mp-deployer) needs new privileges, so no NoNewPrivileges
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+StandardOutput=append:/var/log/fh2mp-deployer.log
+StandardError=append:/var/log/fh2mp-deployer.log
+
+[Install]
+WantedBy=multi-user.target
