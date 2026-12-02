@@ -40,7 +40,8 @@ jobs:
       # The same checks and image as ci.yml (release/ci.sh); publish.sh only tags commits whose ci.yml run passed, so this is the last word,
       # not the first.
       - uses: ./.github/actions/ci-image
-      - run: release/ci.sh --container go unit
+      # `all` is go, unit and shim once; the shim job below only builds, so it does not run the shim checks again.
+      - run: release/ci.sh --container all
 
   shim:
     needs: check
@@ -48,10 +49,6 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: ./.github/actions/ci-image
-      - run: release/ci.sh --container shim
-        timeout-minutes: 10
-      - run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"      # back to the runner's user for the build
       # the runner image usually has mingw already; the apt mirror has hung here, so install only if missing, with timeouts
       - run: command -v x86_64-w64-mingw32-gcc || sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y gcc-mingw-w64-x86-64
         timeout-minutes: 5
