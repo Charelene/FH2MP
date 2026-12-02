@@ -11,7 +11,7 @@ mkdir -p "$work/prefix"
 WINEPREFIX="$work/prefix" WINEDEBUG=-all wine "$work/test.exe"
 WINEPREFIX="$work/prefix" WINEDEBUG=-all wine "$work/test.exe" --vector > "$work/vector"
 # the request the C code builds is the one the server accepts, and the server's reply (one other car honking) is what the C code accepts:
-# frozen server vectors (tests/vectors/make_vectors.py, server/honk.py 2026-11-07; the Go server keeps the format in native/internal/game/side.go)
+# frozen server vectors (tests/VECTORS.md: made from the old Python server's honk module on 2026-11-07; the Go server keeps the format in native/internal/game/side.go)
 [ "$(tr -d '\r\n' < "$work/vector")" = "$(tr -d '\r\n' < tests/vectors/honk_request.hex)" ] || { echo 'C request differs from the server wire format (tests/vectors/honk_request.hex)'; exit 1; }
 tr -d '\r' < tests/vectors/honk_reply.hex > "$work/reply"
 WINEPREFIX="$work/prefix" WINEDEBUG=-all wine "$work/test.exe" --reply "$work/reply"

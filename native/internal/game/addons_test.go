@@ -109,7 +109,7 @@ func TestAddonsControl(t *testing.T) {
 	clk := &fakeClock{t: 1000.0}
 	cat, err := catalog.Load()
 	if err != nil {
-		t.Skip("catalog not available:", err)
+		t.Fatal("the embedded catalog does not load:", err)
 	}
 	var lines []string
 	h, err := NewHub(HubConfig{Clock: clk, Rng: pyrand.New(1), Sock: &fakeSock{clk: clk}, Out: NewLogOut(func(s string) error { lines = append(lines, s); return nil }),

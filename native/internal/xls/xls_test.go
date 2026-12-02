@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"fh2mp/internal/db"
+	"fh2mp/internal/prereq"
 )
 
 type vec struct {
@@ -52,16 +53,16 @@ func TestCodecMatchesPython(t *testing.T) {
 	}
 	d, err := db.Open(dsn)
 	if err != nil {
-		t.Skip("no catalog database:", err)
+		prereq.Missing(t, prereq.Catalog, "no catalog database (FH2MP_TEST_CATALOG_DSN): %v", err)
 	}
 	defer d.Close()
 	sc, err := LoadSchema(d)
 	if err != nil {
-		t.Skip("no game schema:", err)
+		prereq.Missing(t, prereq.Catalog, "no game schema in the catalog database: %v", err)
 	}
 	raw, err := os.ReadFile("../../testdata/xls.json")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal("the frozen fixture is part of the repository:", err)
 	}
 	var vecs []vec
 	if err := json.Unmarshal(raw, &vecs); err != nil {

@@ -12,7 +12,7 @@ import (
 func TestHandlerKeys(t *testing.T) {
 	raw, err := os.ReadFile("../../testdata/lsp_handler_keys.txt")
 	if err != nil {
-		t.Skip("no key list: ", err)
+		t.Fatal("the frozen key list is part of the repository:", err)
 	}
 	want := map[string]bool{}
 	for _, l := range strings.Split(strings.TrimSpace(string(raw)), "\n") {

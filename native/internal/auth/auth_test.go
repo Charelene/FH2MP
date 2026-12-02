@@ -46,7 +46,7 @@ type vectors struct {
 func load(t *testing.T) vectors {
 	raw, err := os.ReadFile("../../testdata/auth.json")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal("the frozen fixture is part of the repository:", err)
 	}
 	var v vectors
 	if err := json.Unmarshal(raw, &v); err != nil {

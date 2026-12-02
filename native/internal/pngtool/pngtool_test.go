@@ -48,7 +48,7 @@ func pixels(t *testing.T, png []byte) px {
 func TestMatchesPython(t *testing.T) {
 	raw, err := os.ReadFile("../../testdata/png.json")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal("the frozen fixture is part of the repository:", err)
 	}
 	var f fixture
 	if err := json.Unmarshal(raw, &f); err != nil {

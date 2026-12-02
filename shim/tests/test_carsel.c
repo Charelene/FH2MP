@@ -94,7 +94,7 @@ int main(int argc,char **argv)
         assert(argc>4);
         want=!strcmp(argv[4],"none") ? CARSEL_NO_DEADLINE : (unsigned)strtoul(argv[4],NULL,10);
         assert(carsel_response(packet,n,g_ticket_key,g_xuid,7,0,epoch,&hold,&remaining) && hold==(unsigned char)atoi(argv[3]) && remaining==want);
-        puts("C/Python carsel reply: PASS");
+        puts("C/server carsel reply: PASS");
         return 0;
     }
     /* ---- wire ---- */
