@@ -1038,6 +1038,17 @@ func (s *Service) Logout(token string) error {
 	return err
 }
 
+// LiveSessions is how many usable sessions the account has (not revoked, not expired): after a Logout it is what the account still holds, which
+// can be a game's session that a later sign-in kept (Login) while the launcher that signed in later signs out again.
+func (s *Service) LiveSessions(xuid int64) (int, error) {
+	now := s.Clock()
+	r, err := s.DB.One("SELECT COUNT(*) FROM auth_sessions WHERE xuid=? AND revoked=0 AND expires>? AND hard_expires>?", xuid, now, now)
+	if err != nil {
+		return 0, err
+	}
+	return int(r.IntAt(0)), nil
+}
+
 // Account returns the stored account row (nil = none).
 func (s *Service) Account(xuid int64) (*db.Row, error) {
 	return s.DB.One("SELECT xuid, pubkey, gamertag, created, last_login, tag_changed, banned_at, ban_until, ban_reason FROM accounts WHERE xuid=?", xuid)

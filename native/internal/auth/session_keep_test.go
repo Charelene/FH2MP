@@ -139,3 +139,35 @@ func TestAKeptGameSessionIsEndedByAKick(t *testing.T) {
 		t.Fatalf("a kicked account's kept token must end: %v", err)
 	}
 }
+
+// After the launcher's logout the game's kept session is still live: the LSP asks LiveSessions before it clears the account's lobby state.
+func TestLiveSessionsAfterALogout(t *testing.T) {
+	const ip = "203.0.113.24"
+	now := 1_800_000_000.0
+	s := service(t, &now)
+	pub, priv := keepAccount(t, s, ip, "Live Count")
+	game, xuid := keepSignIn(t, s, ip, pub, priv)
+	if _, err := s.AuthenticateGame(game, ip); err != nil { // the game uses its token, so the next sign-in keeps it
+		t.Fatal(err)
+	}
+	now += 10
+	launcher, _ := keepSignIn(t, s, ip, pub, priv)
+	if n, err := s.LiveSessions(xuid); err != nil || n != 2 {
+		t.Fatalf("two live sessions: %d, %v", n, err)
+	}
+	if err := s.Logout(launcher); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.LiveSessions(xuid); err != nil || n != 1 {
+		t.Fatalf("the game's kept session should remain after the launcher's logout: %d, %v", n, err)
+	}
+	if _, err := s.Authenticate(game, ip); err != nil {
+		t.Fatalf("the game's token should still work: %v", err)
+	}
+	if err := s.Logout(game); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.LiveSessions(xuid); err != nil || n != 0 {
+		t.Fatalf("no session should remain: %d, %v", n, err)
+	}
+}
