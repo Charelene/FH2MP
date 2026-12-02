@@ -2266,6 +2266,47 @@ static int patch_festival_grid(void)
     return plat_hook_call("festivalgrid: end-event grid placement", site, (void *)festival_grid_hook, (void **)&g_fg_place);
 }
 
+/* Anthem 1.0.0.64: WeatherManager ctor at RVA 0x197f060 loads both preset
+ * banks. The render update at 0x19848b0 uses WeatherManager+0x11c to select
+ * the corresponding preset and FX banks. With both island resources loaded,
+ * use that bank on the mainland too. Track/world selection is independent. */
+typedef unsigned char (*weather_render_fn)(void *, float, void *);
+static weather_render_fn g_weather_render;
+
+static unsigned char weather_preview_render(void *manager, float delta, void *output)
+{
+    unsigned char *w = manager;
+
+    if (*(int *)(w + 0x11c) == 0 && *(void **)(w + 0x150) && *(void **)(w + 0x138)) {
+        *(int *)(w + 0x11c) = 1;
+    }
+    return g_weather_render(manager, delta, output);
+}
+
+static void patch_mainland_island_weather(void)
+{
+    static const unsigned char entry[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x30,
+                                          0x48, 0x8b, 0xd9, 0x8b, 0x89, 0x1c, 0x01, 0x00, 0x00};
+    unsigned char *img, actual[sizeof entry];
+    wchar_t enabled[2];
+
+    if (GetEnvironmentVariableW(L"FH2MP_MAINLAND_ISLAND_WEATHER", enabled, 2) != 1 || enabled[0] != L'1') {
+        return;
+    }
+    img = find_fh2_image();
+    if (!img || !read_game_memory(img + 0x19848b0, actual, sizeof actual) ||
+        memcmp(actual, entry, sizeof entry) != 0) {
+        log_begin();
+        log_raw("weather: mainland island preview unavailable (unexpected weather renderer)\n");
+        return;
+    }
+    if (plat_hook("weather: mainland island preset bank", img + 0x19848b0, (void *)weather_preview_render,
+                  (void **)&g_weather_render)) {
+        log_begin();
+        log_raw("weather: mainland island preview enabled\n");
+    }
+}
+
 /*
  * Rivals "race this event" gate. Pressing A on a Rivals event (Monthly, Festival Routes, ...) calls FUN_140d7b680, which only
  * starts the race when FUN_140666f40 (RVA 0x666f40) returns true, else it raises FUN_140e68760's "Feature unavailable: cannot connect
@@ -5794,6 +5835,7 @@ static DWORD WINAPI late_init(LPVOID unused)
         log_raw("late: the platform returned no game base from wait_for_code; patches are tried anyway\n");
     }
     wait_for_executable_game();
+    patch_mainland_island_weather();
     {
         wchar_t pr_env[8];
         if (GetEnvironmentVariableW(L"FH2MP_NO_PROBE", pr_env, 8) == 0) {
@@ -6105,6 +6147,7 @@ static DWORD WINAPI offline_guards(LPVOID unused)
         log_raw("offline: the platform returned no game base from wait_for_code; the crash guards are tried anyway\n");
     }
     wait_for_executable_game();
+    patch_mainland_island_weather();
     if (!find_fh2_image()) {
         log_begin();
         log_raw("offline: game image not found or not FH2 1.0.0.64, no crash guards made\n");
