@@ -4,7 +4,8 @@
 #   release/ci.sh [--container] <lane>...
 #
 # Lanes: go (the game server, the LSP and the release tool in native/: fmt, vet, tests on a disposable PostgreSQL), unit (release flow, pure
-# shim checks), shim (Wine checks), quick (go + unit, before a push), all (go + unit + shim); go and unit run side by side. The go lane runs every Go test
+# shim checks), shim (the checks of the shim DLL that run as Windows programs: under Wine on Linux, as they are on Windows), quick (go + unit), all (go +
+# unit + shim: the lane CI, the release workflow and the verify host run); go, unit and, on Windows, shim run side by side. The go lane runs every Go test
 # in one go test run: with the local data folder (<repo>/data or FH2MP_TEST_DATA_DIR: gamedata.sqlite, trafficcars.txt) that includes the trace replays
 # and the tests on the game catalog database, which the lane builds in its PostgreSQL from gamedata.sqlite (native/cmd/catload). The lanes for what is
 # not in a plain checkout alone: traces (the replays), catalog (the catalog tests, on an existing fh2mp_cat: FH2MP_TEST_PG_ADMIN_DSN and
@@ -382,20 +383,49 @@ pg_start() {   # a disposable cluster on a loopback port; FH2MP_TEST_PG_ADMIN_DS
     export FH2MP_TEST_PG_ADMIN_DSN="postgresql://$(id -un)@127.0.0.1:$port/postgres"
 }
 
-lane_shim() {
-    # One booted prefix, copied for each check (shim/tests/wine_prefix.sh); a Wine that cannot start is reported as that, not as a failed check.
-    local tpl
-    tpl=$(mktemp -d)/prefix
-    if ! WINEPREFIX="$tpl" WINEDEBUG=-all wineboot -i >/dev/null 2>&1 || ! WINEPREFIX="$tpl" WINEDEBUG=-all wine cmd /c exit >/dev/null 2>&1; then
-        echo "Wine cannot start here ($(wine --version 2>&1)); use --container" >&2
-        note "shim wine" FAIL 0 "Wine cannot start here"
-        return
+windows_host() { case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) true ;; *) false ;; esac; }
+
+shim_windows_bin() {   # shim_windows_bin <dir>: what the Wine checks call, as programs of their own in <dir>, for a Windows host (the shim is a Windows DLL: its
+                       # test programs run as they are there). wine runs its argument, wineserver has nothing to wait for, winepath is cygpath -w, and
+                       # the MinGW compiler is the host's gcc when it has no x86_64-w64-mingw32-gcc.
+    local d=$1
+    printf '#!/bin/sh\nexec "$@"\n' > "$d/wine"
+    printf '#!/bin/sh\nexit 0\n' > "$d/wineserver"
+    printf '#!/bin/sh\n[ "$1" = -w ] && shift\nexec cygpath -w "$@"\n' > "$d/winepath"
+    command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || printf '#!/bin/sh\nexec gcc "$@"\n' > "$d/x86_64-w64-mingw32-gcc"
+    chmod +x "$d"/*
+}
+
+lane_shim() {   # the Wine checks (shim/tests/test_<name>.sh): under Wine on Linux, as they are on Windows
+    local tpl= t logs t0 rc
+    logs=$(mktemp -d)
+    if windows_host; then
+        if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1; then
+            if require TOOLS; then
+                echo "shim lane: no MinGW-w64 gcc here and ENCORE_REQUIRE_TOOLS=1 or CI=true" >&2
+                note "shim" FAIL 0 "no MinGW-w64 gcc here"
+            else
+                unavailable "shim" "no MinGW-w64 gcc here, so the shim checks did not run (ENCORE_REQUIRE_TOOLS=1 or CI=true makes that a failure)"
+            fi
+            rm -rf "$logs"
+            return
+        fi
+        mkdir "$logs/bin"
+        shim_windows_bin "$logs/bin"
+        PATH="$logs/bin:$PATH"
+    else
+        # One booted prefix, copied for each check (shim/tests/wine_prefix.sh); a Wine that cannot start is reported as that, not as a failed check.
+        tpl=$logs/prefix
+        if ! WINEPREFIX="$tpl" WINEDEBUG=-all wineboot -i >/dev/null 2>&1 || ! WINEPREFIX="$tpl" WINEDEBUG=-all wine cmd /c exit >/dev/null 2>&1; then
+            echo "Wine cannot start here ($(wine --version 2>&1)); use --container" >&2
+            note "shim wine" FAIL 0 "Wine cannot start here"
+            rm -rf "$logs"
+            return
+        fi
+        WINEPREFIX="$tpl" wineserver -w
+        export FH2MP_WINE_TEMPLATE="$tpl"
     fi
-    WINEPREFIX="$tpl" wineserver -w
-    export FH2MP_WINE_TEMPLATE="$tpl"
-    # The checks share nothing (own prefix, own wineserver), so they run side by side; each one's output is shown only when it fails.
-    local t logs t0 rc
-    logs=$(dirname "$tpl")
+    # The checks share nothing (own prefix and wineserver under Wine, own folder on Windows), so they run side by side; each one's output is shown only when it fails.
     declare -A pids
     t0=$(date +%s)
     for t in "${wine_checks[@]}"; do
@@ -517,11 +547,17 @@ lane_release_flow() { release_flow required; }
 for lane in "${lanes[@]}"; do
     case "$lane" in
         quick|all)
-            # the unit checks (release flow, shim checks) and the Go tests share nothing, so they run side by side
+            # the unit checks (release flow, shim checks) and the Go tests share nothing, so they run side by side; so do the Wine checks of all
+            # where they are native Windows programs (the host's cores are free for them). Under Wine they run after the others: Wine and the
+            # race detector together are too much for a four-core runner.
             bg_start unit "unit group" lane_unit
+            shim_group=
+            if [ "$lane" = all ] && windows_host; then bg_start shim_group "shim group" lane_shim; fi
             lane_go
             bg_finish "$unit"
-            [ "$lane" != all ] || lane_shim
+            if [ "$lane" = all ]; then
+                if [ -n "$shim_group" ]; then bg_finish "$shim_group"; else lane_shim; fi
+            fi
             ;;
         release-flow) lane_release_flow ;;
         *) "lane_$lane" ;;

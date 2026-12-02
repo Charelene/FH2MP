@@ -14,4 +14,6 @@ x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Wno-cast-function-type -municode -I ..
 x86_64-w64-mingw32-gcc -O2 -shared -nostartfiles -Wl,--entry=DllMain -static-libgcc \
   -DFH2MP_SHIM_VERSION='"offline-guards-test"' -DFH2MOD_PLATFORM_VERSION='"2.9.0"' \
   -I ../third_party/fh2-mod-platform src/fh2mp_mod.c -o "$tmp/FH2MP.dll" -lkernel32
-WINEPREFIX="$tmp/prefix" WINEDEBUG=-all wine "$tmp/test.exe" "Z:${tmp//\//\\}\\FH2MP.dll"
+dll="Z:${tmp//\//\\}\\FH2MP.dll"   # Wine's path of it; on Windows the host's own
+command -v cygpath >/dev/null 2>&1 && dll=$(cygpath -w "$tmp/FH2MP.dll")
+WINEPREFIX="$tmp/prefix" WINEDEBUG=-all wine "$tmp/test.exe" "$dll"
