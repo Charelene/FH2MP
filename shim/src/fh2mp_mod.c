@@ -2326,6 +2326,7 @@ static int patch_online_meet(void)
 #include "camanim_guard.inc"
 #include "component_lookup_guard.inc"
 #include "travelxp_guard.inc"
+#include "oom_guard.inc"
 #include "carlist_room.inc"
 #include "net_watch.inc"
 #include "picker_pi.inc"
@@ -5729,6 +5730,12 @@ static DWORD WINAPI late_init(LPVOID unused)
     log_raw(find_fh2_image() ? "late: game image mapped and executable " : "late: game image not found or not FH2 1.0.0.64 (patches that need it are skipped), ");
     log_dec(GetTickCount() - g_init_tick);
     log_raw(" ms after the shim loaded\n");
+    {
+        wchar_t oom_env[8];
+        if (GetEnvironmentVariableW(L"FH2MP_NO_OOMGUARD", oom_env, 8) == 0) {
+            oom_guard_install();
+        }
+    }
     if (has_arg_prefix(L"NetSessionDirectIpRoadTrip=")) {
         redirect_roadtrip_group();
     }
