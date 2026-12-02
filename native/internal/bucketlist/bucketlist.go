@@ -8,8 +8,8 @@ import (
 	"strconv"
 
 	"fh2mp/internal/diag"
+	"fh2mp/internal/encore/bits"
 	"fh2mp/internal/netv2"
-	"github.com/Charelene/encore-paddock/bits"
 )
 
 var log = diag.Get("bucketlist")

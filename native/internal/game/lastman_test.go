@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"fh2mp/internal/encore/bits"
 	"fh2mp/internal/gameopts"
 	"fh2mp/internal/omap"
-	"github.com/Charelene/encore-paddock/bits"
 )
 
 func lastManOptions(t *testing.T, w *World) {

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"fh2mp/internal/encore/bits"
 	"fh2mp/internal/game"
 	"fh2mp/internal/netv2"
-	"github.com/Charelene/encore-paddock/bits"
 )
 
 func freePort(t *testing.T) int {

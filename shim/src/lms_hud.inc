@@ -9,7 +9,7 @@
  * The game's own HUD stays up: it is not held. All calls are made from the event options worker thread, which the interface allows. The layer is
  * shown while states keep coming (LMH_SILENT_MS) and hidden when they stop; every tick calls hud_status, which is what keeps the layer's lease.
  * Without the interface (a platform older than 2.9.1) the line, the countdown and the banner do not show; the counter is still blank. */
-#include "../../third_party/fh2-mod-platform/fh2mod_hud.h"   /* vendored beside the platform headers the Paddock owns: found from here, so no build script needs a second -I */
+#include "../../third_party/fh2-mod-platform/fh2mod_hud.h"   /* vendored beside the platform headers: found from here, so no build script needs a second -I */
 #include "lms_laps.inc"
 
 #define LMH_PARTS (FH2_HUD_PART_CANVAS)

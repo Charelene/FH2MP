@@ -6,7 +6,7 @@ import (
 	"encoding/binary"
 	"math"
 
-	"github.com/Charelene/encore-paddock/bits"
+	"fh2mp/internal/encore/bits"
 )
 
 // Message ids and protocol constants.

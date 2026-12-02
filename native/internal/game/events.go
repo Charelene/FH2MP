@@ -8,13 +8,13 @@ import (
 
 	"fh2mp/internal/capacity"
 	"fh2mp/internal/diag"
+	"fh2mp/internal/encore/bits"
 	"fh2mp/internal/gameopts"
 	"fh2mp/internal/netv2"
 	"fh2mp/internal/omap"
 	"fh2mp/internal/playersetup"
 	"fh2mp/internal/pyfmt"
 	"fh2mp/internal/pyjson"
-	"github.com/Charelene/encore-paddock/bits"
 )
 
 func kv(k string, v any) pyjson.Pair { return pyjson.Pair{K: k, V: v} }

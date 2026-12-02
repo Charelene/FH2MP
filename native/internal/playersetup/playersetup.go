@@ -6,7 +6,7 @@ import (
 	"math/bits"
 	"sort"
 
-	b "github.com/Charelene/encore-paddock/bits"
+	b "fh2mp/internal/encore/bits"
 )
 
 // Variable ids.

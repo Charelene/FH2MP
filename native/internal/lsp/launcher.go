@@ -17,12 +17,12 @@ import (
 	"fh2mp/internal/crashreports"
 	"fh2mp/internal/db"
 	"fh2mp/internal/diag"
+	"fh2mp/internal/encore/buildinfo"
+	"fh2mp/internal/encore/version"
 	"fh2mp/internal/gamedbsync"
 	"fh2mp/internal/pngtool"
 	"fh2mp/internal/pyjson"
 	"fh2mp/internal/social"
-	"github.com/Charelene/encore-paddock/buildinfo"
-	"github.com/Charelene/encore-paddock/version"
 )
 
 // The public /v1/ API the player's launcher talks to: server status, launcher configuration, sign up / sign in, profile, gamerpic and avatar.
@@ -283,7 +283,7 @@ func NewLauncher(c *Core) *Launcher {
 // MinShim, VersionAtLeast, BodyLimit and GameDB make a Launcher the front's LauncherAPI.
 func (l *Launcher) MinShim() string { return objStr(l.Config.Get(), "minShim") }
 
-// VersionAtLeast is the Paddock's version.AtLeast: the rules every Encore product shares (paddock/version/testdata/vectors.tsv).
+// VersionAtLeast is version.AtLeast: the rules every Encore product shares (internal/encore/version/testdata/vectors.tsv).
 func (l *Launcher) VersionAtLeast(have, need string) bool { return version.AtLeast(have, need) }
 
 // BodyLimit is the most bytes the HTTP server reads for a /v1 request (crash reports carry logs and a minidump).
@@ -900,8 +900,8 @@ func standinsOK(field string) bool {
 	return true
 }
 
-// buildStamp is the status answer's "build" object: the commit this server was built from (the Paddock's buildinfo, which is what
-// `encorectl status` reads). pyjson writes structs not at all, so the four keys are laid out in the Paddock's order.
+// buildStamp is the status answer's "build" object: the commit this server was built from (internal/encore/buildinfo, which is what
+// `encorectl status` reads). pyjson writes structs not at all, so the four keys are laid out in buildinfo's order.
 func buildStamp() pyjson.Obj {
 	b := buildinfo.Read()
 	return pyjson.Obj{{K: "commit", V: b.Commit}, {K: "time", V: b.Time}, {K: "modified", V: b.Modified}, {K: "goVersion", V: b.GoVersion}}

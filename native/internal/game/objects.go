@@ -9,10 +9,10 @@ import (
 
 	"fh2mp/internal/bucketlist"
 	"fh2mp/internal/diag"
+	"fh2mp/internal/encore/bits"
 	"fh2mp/internal/gameopts"
 	"fh2mp/internal/netv2"
 	"fh2mp/internal/replay"
-	"github.com/Charelene/encore-paddock/bits"
 )
 
 // GameOptionsView is the settings last delivered to / written by a client (size, payload).

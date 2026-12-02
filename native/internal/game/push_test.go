@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Charelene/encore-paddock/bits"
+	"fh2mp/internal/encore/bits"
 )
 
 // pushBody is the part of a prediction the push check reads: velocity (int16 over +-200 m/s) and throttle (uint8 0..1).

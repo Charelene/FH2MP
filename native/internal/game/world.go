@@ -13,13 +13,13 @@ import (
 	"fh2mp/internal/capacity"
 	"fh2mp/internal/catalog"
 	"fh2mp/internal/diag"
+	"fh2mp/internal/encore/bits"
 	"fh2mp/internal/eventlog"
 	"fh2mp/internal/gameopts"
 	"fh2mp/internal/netv2"
 	"fh2mp/internal/omap"
 	"fh2mp/internal/pyjson"
 	"fh2mp/internal/traffic"
-	"github.com/Charelene/encore-paddock/bits"
 )
 
 // Clock is the time source of the engine: monotonic seconds (time.monotonic) and wall-clock seconds (time.time).

@@ -9,9 +9,9 @@ import (
 	"strings"
 
 	"fh2mp/internal/diag"
+	"fh2mp/internal/encore/bits"
 	"fh2mp/internal/netv2"
 	"fh2mp/internal/omap"
-	"github.com/Charelene/encore-paddock/bits"
 )
 
 var (

@@ -23,13 +23,13 @@ import (
 	"fh2mp/internal/capacity"
 	"fh2mp/internal/catalog"
 	"fh2mp/internal/diag"
+	"fh2mp/internal/encore/bits"
 	"fh2mp/internal/eventlog"
 	"fh2mp/internal/netv2"
 	"fh2mp/internal/omap"
 	"fh2mp/internal/pyfmt"
 	"fh2mp/internal/pyjson"
 	"fh2mp/internal/pyrand"
-	"github.com/Charelene/encore-paddock/bits"
 )
 
 type authEnt struct {

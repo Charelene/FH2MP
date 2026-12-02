@@ -1,0 +1,67 @@
+# How every Encore product reads and compares version strings. The Go package (version) and the Rust crate (rust/encore-version)
+# both run every line of this file in their tests, so they cannot drift apart.
+#
+# The rules (the contract the expected values come from, not from either implementation):
+#   1. A version is [v]MAJOR.MINOR.PATCH[-rcN][-debug] with decimal numbers; whitespace around it is ignored. The server has accepted
+#      only X.Y.Z, -rcN and -debug since FH2MP 1.0, and FH2MP's LSP has parsed exactly this form (native/internal/lsp/launcher.go).
+#      Anything else, "1.2.3+build" and "V1.2.3" included, is not a version.
+#   2. Order: major, minor, patch, then a release sorts after its pre-releases; -rcN orders by N as a number (rc10 after rc9); a
+#      -debug build is a pre-release, and a plain X.Y.Z-debug sorts before X.Y.Z-rc1. Something that is not a version sorts below
+#      every version.
+#   3. at_least(have, need): nothing is required when need is empty, not a version, or 0.0.0. Otherwise have must be a version, and
+#      either one of our own -debug builds (they pass every minimum, as FH2MP's LSP and Encore always let them) or not older than need.
+#   4. line(v) is "MAJOR.MINOR" for a version and empty for anything else.
+#
+# Columns, tab-separated: kind, a, b, want. An empty field is an empty string; missing trailing fields are empty too.
+# valid: a is a version. newer: a is later than b. at_least: have=a, need=b. line: line(a) = want.
+valid	1.2.3		true
+valid	v1.2.3		true
+valid	1.2.3-rc4		true
+valid	1.2.3-debug		true
+valid	1.2.3-rc4-debug		true
+valid	 1.2.3		true
+valid	1.2		false
+valid	1.2.3.4		false
+valid	1.2.3+build		false
+valid	1.2.3-beta		false
+valid	1.2.3-rc		false
+valid	1.2.3-		false
+valid	1.2.3--debug		false
+valid	1.2.3-debug-rc1		false
+valid	V1.2.3		false
+valid	garbage		false
+valid			false
+valid	99999999999999999999.0.0		false
+newer	1.2.0	1.1.9	true
+newer	1.2.0	1.2.0-rc9	true
+newer	1.2.0-rc10	1.2.0-rc9	true
+newer	v1.4.1	1.4.0	true
+newer	1.4.1	v1.4.1	false
+newer	1.2.3	1.2.3	false
+newer	1.10.0	1.9.0	true
+newer	2.0.0	1.99.99	true
+newer	1.2.3	1.2.3-debug	true
+newer	1.2.3-rc1	1.2.3-debug	true
+newer	garbage	0.0.1	false
+newer	0.0.1	garbage	true
+newer	1.0.0+build	1.0.0-rc1	false
+at_least	1.4.1	1.4.1	true
+at_least	2.0.0	1.4.1	true
+at_least	1.10.0	1.9.9	true
+at_least	v1.5.0	1.5.0	true
+at_least	1.4.0	1.4.1	false
+at_least	1.4.1-rc2	1.4.1	false
+at_least	1.4.1	1.4.1-rc2	true
+at_least	0.1.0-debug	9.9.9	true
+at_least	1.2.3-rc1-debug	9.9.9	true
+at_least			true
+at_least		0.0.0	true
+at_least		1.0.0	false
+at_least	garbage	1.0.0	false
+at_least	garbage-debug	1.0.0	false
+at_least	1.0.0+build	1.0.0	false
+at_least	1.0.0	garbage	true
+line	1.1.5		1.1
+line	v1.1.5-rc2		1.1
+line	0.0.0		0.0
+line	nope

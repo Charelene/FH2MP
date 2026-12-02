@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Charelene/encore-paddock/bits"
+	"fh2mp/internal/encore/bits"
 )
 
 type vec struct {

@@ -5,10 +5,10 @@ import (
 
 	"fh2mp/internal/capacity"
 	"fh2mp/internal/catalog"
+	"fh2mp/internal/encore/bits"
 	"fh2mp/internal/netv2"
 	"fh2mp/internal/pyjson"
 	"fh2mp/internal/pyrand"
-	"github.com/Charelene/encore-paddock/bits"
 )
 
 // Storm Island sessions (types 4..6, game+0x80e7d0) used to be folded into the mainland default at the handshake: an island player got a

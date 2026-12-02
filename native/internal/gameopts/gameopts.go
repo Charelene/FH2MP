@@ -7,7 +7,7 @@ import (
 	"math"
 	"sort"
 
-	"github.com/Charelene/encore-paddock/bits"
+	"fh2mp/internal/encore/bits"
 )
 
 // Variable ids and limits.
