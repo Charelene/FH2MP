@@ -16,7 +16,9 @@ A test that was not executed is not a passing test. A test that needs what a pla
 `ENCORE_REQUIRE_DB`, `_CATALOG`, `_DATA` = 1; `=0` overrides CI) and is otherwise skipped as `UNAVAILABLE(<kind>)`, which `release/ci.sh` lists as
 unavailable (never as pass) on stderr and in `$ENCORE_RESULTS_DIR/summary.tsv`. `FH2MP_TEST_DATA_DIR` names a data folder elsewhere. The lanes
 `release/ci.sh traces` (trace replays), `catalog` (catalog database tests) and `release-flow` (private `ops/`) run those tests where their
-prerequisites exist.
+prerequisites exist. With the data folder present, `release/ci.sh go` (and so `quick`) runs all of them in one `go test` run: it builds `fh2mp_cat`
+in its disposable PostgreSQL from `gamedata.sqlite` with `go run ./cmd/catload` (the Go form of the old `load_gamedata_pg.py`), so no catalog test is
+unavailable there.
 
 ## Reading guide
 - Game server: `cmd/fh2mp-server/main.go` (flags, env), then `internal/game/hub.go` (where a datagram goes), then `internal/game/world.go` (one world).

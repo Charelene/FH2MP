@@ -4,14 +4,15 @@
 #   release/ci.sh [--container] <lane>...
 #
 # Lanes: go (the game server, the LSP and the release tool in native/: fmt, vet, tests on a disposable PostgreSQL), unit (release flow, pure
-# shim checks), shim (Wine checks), quick (go + unit, before a push), all (go + unit + shim). The lanes that need what is not in a plain checkout
-# have their own: traces (the game trace replays: <repo>/data, or FH2MP_TEST_DATA_DIR), catalog (the tests on the game catalog database: a
-# PostgreSQL with fh2mp_cat, FH2MP_TEST_PG_ADMIN_DSN and FH2MP_TEST_CATALOG_DSN), release-flow (the release flow test: private ops/). They are
-# not part of quick or all.
+# shim checks), shim (Wine checks), quick (go + unit, before a push), all (go + unit + shim); go and unit run side by side. The go lane runs every Go test
+# in one go test run: with the local data folder (<repo>/data or FH2MP_TEST_DATA_DIR: gamedata.sqlite, trafficcars.txt) that includes the trace replays
+# and the tests on the game catalog database, which the lane builds in its PostgreSQL from gamedata.sqlite (native/cmd/catload). The lanes for what is
+# not in a plain checkout alone: traces (the replays), catalog (the catalog tests, on an existing fh2mp_cat: FH2MP_TEST_PG_ADMIN_DSN and
+# FH2MP_TEST_CATALOG_DSN), release-flow (the release flow test: private ops/). They are not part of quick or all.
 # A test that was not executed is not a passing test: a prerequisite that is missing (PostgreSQL, data, catalog, ops/) is reported as
 # "unavailable" on stderr, in the summary and in $ENCORE_RESULTS_DIR/summary.tsv, never as pass; it fails the step when it is required
-# (CI=true or ENCORE_REQUIRE_<DB|DATA|CATALOG|OPS|TOOLS>=1; =0 overrides CI). The go lane owns the database (it starts one): its data and catalog
-# tests are reported as unavailable unless required; the traces, catalog and release-flow lanes own theirs.
+# (CI=true or ENCORE_REQUIRE_<DB|DATA|CATALOG|OPS|TOOLS>=1; =0 overrides CI). The go lane owns the database (it starts one) and requires the data and
+# catalog tests when the data folder is there; without it they are reported as unavailable unless required; the other lanes own theirs.
 # ENCORE_RESULTS_DIR (an absolute folder) collects the results: <lane>.gotest.jsonl (the go test -json stream of a Go run), summary.tsv (one line
 # per step: step, pass|FAIL|skip|unavailable, seconds, reason) and, with ENCORE_COVERAGE=1, <lane>.cover.out (report only). The exit status is
 # the same with or without them. The go lane runs go test with -race under CI=true (the CI image has cgo and a C compiler), elsewhere with FH2MP_GO_RACE=1; FH2MP_GO_RACE=0 turns it off.
@@ -29,11 +30,11 @@ for a in "$@"; do
     case "$a" in
         --container) container=1 ;;
         unit|shim|go|traces|catalog|release-flow|quick|all) lanes+=("$a") ;;
-        -h|--help) sed -n "2,21p" "$root/release/ci.sh"; exit 0 ;;
+        -h|--help) sed -n "2,22p" "$root/release/ci.sh"; exit 0 ;;
         *) echo "unknown lane or option: $a" >&2; exit 2 ;;
     esac
 done
-[ ${#lanes[@]} -gt 0 ] || { sed -n "2,21p" "$root/release/ci.sh" >&2; exit 2; }
+[ ${#lanes[@]} -gt 0 ] || { sed -n "2,22p" "$root/release/ci.sh" >&2; exit 2; }
 
 if [ -n "${ENCORE_RESULTS_DIR:-}" ]; then
     case "$ENCORE_RESULTS_DIR" in
@@ -70,15 +71,29 @@ if [ "$container" = 1 ]; then
 fi
 
 started=$(date +%s)
-summary=()
-failed=0
+# every step's result goes to one file: steps that run side by side (a background group is a subshell) all reach the summary and the exit status
+notes=$(mktemp)
 
 note() {   # note <step> <pass|FAIL|skip|unavailable> <seconds> [reason]: one step's result, in the summary and in summary.tsv
     local reason=${4:-}
     reason=${reason//[$'\t\r\n']/ }
-    summary+=("$(printf '%-28s %-11s %4ss%s' "$1" "$2" "$3" "${reason:+  $reason}")")
+    printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$reason" >> "$notes"
     [ -z "${ENCORE_RESULTS_DIR:-}" ] || printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$reason" >> "$ENCORE_RESULTS_DIR/summary.tsv"
-    if [ "$2" = FAIL ]; then failed=1; fi
+}
+
+bg_start() {   # bg_start <var> <name> <command...>: run it side by side with what follows; its output waits in a file until bg_finish shows it
+    local var=$1 name=$2 log
+    shift 2
+    log=$(mktemp)
+    ( "$@" ) > "$log" 2>&1 &
+    printf -v "$var" '%s:%s:%s' "$!" "$name" "$log"
+}
+bg_finish() {   # bg_finish <the value bg_start set>: wait for the group, show its output; a group that itself exits non-zero (not one of its steps) fails
+    local pid=${1%%:*} rest=${1#*:} rc=0
+    wait "$pid" || rc=$?
+    cat "${rest#*:}"
+    rm -f "${rest#*:}"
+    [ $rc = 0 ] || note "${rest%%:*}" FAIL 0 "the group exited $rc"
 }
 unavailable() {   # unavailable <step> <reason>: a prerequisite is missing and not required; the step did not run (or not all of it), which is not a pass
     echo "UNAVAILABLE: $1: $2" >&2
@@ -195,6 +210,7 @@ race_default_check() {   # ci.sh's own check: the switch does what the header sa
 tool_works() {   # tool_works <wine|go>: the tool is here (Wine needs its wineserver too)
     case "$1" in
         wine) command -v wine >/dev/null 2>&1 && command -v wineserver >/dev/null 2>&1 ;;
+        winexe) tool_works wine || case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) true ;; *) false ;; esac ;;   # a check that runs a Windows program: Wine, or Windows itself
         *) command -v "$1" >/dev/null 2>&1 ;;
     esac
 }
@@ -238,7 +254,9 @@ tool_gate_check() {   # ci.sh's own check: needs_run runs the step, reports it u
 }
 
 lane_unit() {
-    run "release flow" release/test_release_flow.sh
+    # the release flow is the longest step (a Git remote and many processes, mostly waiting on the file system) and shares nothing with the rest
+    local rf
+    bg_start rf "release flow group" run "release flow" release/test_release_flow.sh
     run "backup staging" deploy/test_backup_staging.sh
     run "release versions" release/test_versions.sh
     if command -v cc >/dev/null 2>&1 || require TOOLS; then
@@ -249,6 +267,7 @@ lane_unit() {
     run "ci race default" race_default_check
     run "ci tool gate" tool_gate_check
     shim_tests_listed
+    bg_finish "$rf"
 }
 
 unit_shim_checks() {   # the shim checks that need a C compiler and nothing else (the Wine ones are the shim lane); three also take their expected values from Go (native/cmd/shimcheck)
@@ -259,7 +278,7 @@ unit_shim_checks() {   # the shim checks that need a C compiler and nothing else
     run "shim session age" shim/tests/test_session_age.sh
     run "shim session switches" shim/tests/test_session_switches.sh
     run "shim health" shim/tests/test_health.sh
-    needs_run wine "shim activity" shim/tests/test_activity.sh
+    needs_run winexe "shim activity" shim/tests/test_activity.sh
     run "shim slice watch" shim/tests/test_slice_watch.sh
     run "shim heap watch" shim/tests/test_heap_watch.sh
     run "shim net watch" shim/tests/test_net_watch.sh
@@ -326,8 +345,11 @@ release_flow() {   # release_flow <optional|required>: ops/ is private, present 
 
 pg_root=
 pg_reason=
+# The cluster is thrown away after the run, so it never waits for the disk: no fsync, no synchronous commit, no full-page images, a minimal WAL and no
+# checkpoints on the way (every test makes a database and migrates it; with fsync that is what the Go tests spent most of their time on).
+pg_fast="-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c wal_level=minimal -c max_wal_senders=0 -c autovacuum=off -c checkpoint_timeout=1h -c max_wal_size=4GB"
 pg_stop() { [ -z "$pg_root" ] || { pg_ctl -D "$pg_root/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$pg_root"; pg_root=; }; }
-trap pg_stop EXIT
+trap 'pg_stop; rm -f "$notes"' EXIT
 pg_start() {   # a disposable cluster on a loopback port; FH2MP_TEST_PG_ADMIN_DSN names it (the Go tests make their own databases through it,
                # native/internal/dbtest). Returns 0 started, 1 PostgreSQL is not installed here, 2 it is installed and did not start (pg_reason says why).
     local bin port= try sockdir
@@ -336,7 +358,7 @@ pg_start() {   # a disposable cluster on a loopback port; FH2MP_TEST_PG_ADMIN_DS
         if [ -n "$bin" ]; then PATH=$(dirname "$bin"):$PATH; else pg_reason="initdb is not installed"; return 1; fi
     fi
     pg_root=$(mktemp -d)
-    if ! initdb -D "$pg_root/data" -A trust --no-locale --encoding=UTF8 >"$pg_root/initdb.log" 2>&1; then
+    if ! initdb -D "$pg_root/data" -A trust -N --no-locale --encoding=UTF8 >"$pg_root/initdb.log" 2>&1; then
         cat "$pg_root/initdb.log" >&2
         pg_reason="initdb failed"
         return 2
@@ -348,7 +370,7 @@ pg_start() {   # a disposable cluster on a loopback port; FH2MP_TEST_PG_ADMIN_DS
     if command -v cygpath >/dev/null 2>&1; then sockdir=$(cygpath -m "$pg_root"); fi
     for try in 1 2 3 4 5; do
         port=$(( 20000 + RANDOM % 40000 ))
-        pg_ctl -D "$pg_root/data" -l "$pg_root/postgres.log" -o "-h 127.0.0.1 -p $port -k $sockdir" -w start >/dev/null 2>&1 && break
+        pg_ctl -D "$pg_root/data" -l "$pg_root/postgres.log" -o "-h 127.0.0.1 -p $port -k $sockdir $pg_fast" -w start >/dev/null 2>&1 && break
         port=
     done
     if [ -z "$port" ]; then
@@ -395,18 +417,32 @@ lane_shim() {
     rm -rf "$logs"
 }
 
-lane_go() {   # the servers (native/): format, vet, tests. The tests that need the game catalog or <repo>/data are in the lanes catalog and traces; here they report unavailable
-    local pgrc=0 race
+catload() {   # the game catalog database of the tests, from the bundle in the data folder: fh2mp_cat (the template of the catalog tests) and fh2mp_cat_codec
+              # (the codec tests open a database themselves; one that others copy from cannot have a connection on it)
+    (cd native && go run ./cmd/catload -create fh2mp_cat -copy fh2mp_cat_codec "$1/gamedata.sqlite")
+}
+
+lane_go() {   # the servers (native/): format, vet, and every Go test in one go test run, on a disposable PostgreSQL. With the local data folder (<repo>/data or
+              # FH2MP_TEST_DATA_DIR: gamedata.sqlite, trafficcars.txt) that run includes the trace replays and, on a fh2mp_cat built from the bundle, the catalog
+              # tests (the lanes traces and catalog run those two alone); without it they report unavailable.
+    local pgrc=0 race vet d=${FH2MP_TEST_DATA_DIR:-$root/data} have_data=0 catalog_built=0
     if ! command -v go >/dev/null 2>&1; then
         echo "go lane: go is not installed" >&2
         note "go lane" FAIL 0 "go is not installed"
         return
     fi
     run "go fmt" sh -c 'cd native && test -z "$(gofmt -l .)"'
-    run "go vet" sh -c 'cd native && go vet ./...'
+    # vet compiles what the tests compile and shares nothing with the database setup below
+    bg_start vet "go vet group" run "go vet" sh -c 'cd native && go vet ./...'
     go_env=()
-    default_env ENCORE_REQUIRE_DATA 0
-    default_env ENCORE_REQUIRE_CATALOG 0
+    if [ -f "$d/trafficcars.txt" ] && [ -f "$d/gamedata.sqlite" ]; then
+        have_data=1
+        d=$(cd "$d" && pwd)
+        default_env FH2MP_TEST_DATA_DIR "$d"
+        default_env ENCORE_REQUIRE_DATA 1
+    else
+        default_env ENCORE_REQUIRE_DATA 0
+    fi
     pg_start || pgrc=$?
     case $pgrc in
         0) go_env+=(ENCORE_REQUIRE_DB=1) ;;   # this lane started the database: a test that cannot reach it has failed
@@ -421,9 +457,20 @@ lane_go() {   # the servers (native/): format, vet, tests. The tests that need t
             ;;
         *) note "go postgresql" FAIL 0 "$pg_reason"; go_env+=(ENCORE_REQUIRE_DB=1) ;;
     esac
+    if [ $have_data = 1 ] && [ $pgrc = 0 ]; then
+        run "catalog database" catload "$d"
+        # the catalog tests need it as much as the others need the database: a test that cannot find it has failed
+        default_env ENCORE_REQUIRE_CATALOG 1
+        # the codec tests name the catalog database on the server the others make their databases on
+        [ -n "${FH2MP_TEST_CATALOG_DSN:-}" ] || go_env+=(FH2MP_TEST_CATALOG_DSN="${FH2MP_TEST_PG_ADMIN_DSN%/*}/fh2mp_cat_codec")
+    else
+        default_env ENCORE_REQUIRE_CATALOG 0
+    fi
+    bg_finish "$vet"
     race=()
     if race_on; then race=(-race); fi
-    go_step "go test" go shared "${race[@]}" ./...
+    # -count=1: a result from the test cache is not a test that ran (the cache keeps the build, which is what makes the second run fast)
+    go_step "go test" go shared -count=1 "${race[@]}" ./...
     pg_stop
     unset FH2MP_TEST_PG_ADMIN_DSN
 }
@@ -469,14 +516,19 @@ lane_release_flow() { release_flow required; }
 
 for lane in "${lanes[@]}"; do
     case "$lane" in
-        quick) lane_go; lane_unit ;;
-        all) lane_go; lane_unit; lane_shim ;;
+        quick|all)
+            # the unit checks (release flow, shim checks) and the Go tests share nothing, so they run side by side
+            bg_start unit "unit group" lane_unit
+            lane_go
+            bg_finish "$unit"
+            [ "$lane" != all ] || lane_shim
+            ;;
         release-flow) lane_release_flow ;;
         *) "lane_$lane" ;;
     esac
 done
 
 echo
-printf '%s\n' "${summary[@]}"
+awk -F'\t' '{ printf "%-28s %-11s %4ss%s\n", $1, $2, $3, ($4 == "" ? "" : "  " $4) }' "$notes"
 echo "total $(( $(date +%s) - started ))s"
-exit $failed
+if grep -q "$(printf '\t')FAIL$(printf '\t')" "$notes"; then exit 1; fi
