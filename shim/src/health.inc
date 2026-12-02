@@ -197,6 +197,19 @@ static int health_watch_due(unsigned long long commit, unsigned long long total,
     return stage == 0 ? commit / 5 >= total / 4 : stage == 1 ? commit / 5 >= total / 2 : 0;
 }
 
+/* The census is also due when the system's commit charge is nearly full: a 16 GB PC dies at about 16 GB of the game's commit, below the
+ * 1.25 x RAM (20 GB) stage, so that stage never fires before the crash (report 4e561e98e5c73053, 2026-12-02: commit 8.5 -> 15.2 GB in about
+ * 90 s with the system commit 84% -> 100%, and no census line). -> 1 when 90% or more of the commit limit (RAM plus the page files) is in
+ * use; a limit of 0 (not readable) never fires. */
+#define HEALTH_CENSUS_PRESS_PCT 90u
+static int health_census_pressure(unsigned long long limit, unsigned long long used)
+{
+    if (!limit) {
+        return 0;
+    }
+    return used * 100u >= limit * HEALTH_CENSUS_PRESS_PCT;
+}
+
 /* The first 0x40 bytes of a private allocation at base: an NT heap segment (_HEAP_SEGMENT: SegmentSignature 0xffeeffee at +0x10, Heap at +0x28, BaseAddress
  * at +0x30). -> its heap, or 0. */
 static unsigned long long health_heap_segment(const unsigned char *hdr, unsigned long long base)
@@ -341,7 +354,7 @@ static void health_gpu_read(unsigned long long *local, unsigned long long *nonlo
     }
 }
 
-typedef struct { unsigned long long commit, peak, avail, total, gpu_local, gpu_shared; } health_mem_now;
+typedef struct { unsigned long long commit, peak, avail, total, limit, sys_commit, gpu_local, gpu_shared; } health_mem_now;
 
 static int health_mem_read(health_mem_now *s)
 {
@@ -357,6 +370,8 @@ static int health_mem_read(health_mem_now *s)
     s->peak = pmc.PeakPagefileUsage;
     s->avail = ms.ullAvailPhys;
     s->total = ms.ullTotalPhys;
+    s->limit = ms.ullTotalPageFile;
+    s->sys_commit = ms.ullTotalPageFile - ms.ullAvailPageFile;
     health_gpu_read(&s->gpu_local, &s->gpu_shared);
     return 1;
 }
@@ -659,7 +674,7 @@ static DWORD WINAPI health_thread(LPVOID unused)
     health_state h = {0, 0, 0, 0};
     static health_mem mem;
     unsigned ticks = 0, lines = 0, secs = 0;
-    int census_stage = 0;
+    int census_stage = 0, census_press = 0;
     unsigned long long mem_last_commit = 0, mem_last_gpu = HEALTH_MEM_UNKNOWN;
 #ifdef HEALTH_SLICE_WATCH
     unsigned sw_left = 0, sw_at = 0;
@@ -689,7 +704,8 @@ static DWORD WINAPI health_thread(LPVOID unused)
                 health_watches_finish(sw_why, s.commit);
             }
 #endif
-            if (health_census_due(s.commit, s.total, &census_stage)) {
+            if (health_census_due(s.commit, s.total, &census_stage) ||
+                (!census_press && health_census_pressure(s.limit, s.sys_commit) && (census_press = 1))) {
                 health_census(&s);
             }
 #ifdef HEALTH_SLICE_WATCH
