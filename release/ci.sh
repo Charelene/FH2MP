@@ -330,7 +330,7 @@ pg_stop() { [ -z "$pg_root" ] || { pg_ctl -D "$pg_root/data" -m immediate stop >
 trap pg_stop EXIT
 pg_start() {   # a disposable cluster on a loopback port; FH2MP_TEST_PG_ADMIN_DSN names it (the Go tests make their own databases through it,
                # native/internal/dbtest). Returns 0 started, 1 PostgreSQL is not installed here, 2 it is installed and did not start (pg_reason says why).
-    local bin port= try
+    local bin port= try sockdir
     bin=$(ls /usr/lib/postgresql/*/bin/initdb 2>/dev/null | sort -V | tail -1)
     if ! command -v initdb >/dev/null; then
         if [ -n "$bin" ]; then PATH=$(dirname "$bin"):$PATH; else pg_reason="initdb is not installed"; return 1; fi
@@ -342,9 +342,13 @@ pg_start() {   # a disposable cluster on a loopback port; FH2MP_TEST_PG_ADMIN_DS
         return 2
     fi
     # a random loopback port; one that is taken makes pg_ctl fail, and the next try takes another
+    # Git Bash converts paths in separate arguments but not inside the -o string, and a native Windows postgres cannot use an MSYS path
+    # like /tmp/tmp.XXXX as its socket directory, so give it the mixed (C:/...) form there; elsewhere cygpath does not exist and nothing changes.
+    sockdir=$pg_root
+    if command -v cygpath >/dev/null 2>&1; then sockdir=$(cygpath -m "$pg_root"); fi
     for try in 1 2 3 4 5; do
         port=$(( 20000 + RANDOM % 40000 ))
-        pg_ctl -D "$pg_root/data" -l "$pg_root/postgres.log" -o "-h 127.0.0.1 -p $port -k $pg_root" -w start >/dev/null 2>&1 && break
+        pg_ctl -D "$pg_root/data" -l "$pg_root/postgres.log" -o "-h 127.0.0.1 -p $port -k $sockdir" -w start >/dev/null 2>&1 && break
         port=
     done
     if [ -z "$port" ]; then
