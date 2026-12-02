@@ -597,7 +597,7 @@ func (c *Catalog) Events() ([]*Event, error) {
 			return ev, nil
 		}
 	}
-	ev, err := c.Generate(month, n)
+	ev, err := c.generateRotation(month, n)
 	if err != nil {
 		return nil, err
 	}
@@ -840,7 +840,7 @@ func (c *Catalog) Describe(e *Event, tname string) (string, error) {
 
 // conditions draws (time of day HHMM or nil, weather preset or nil, wetness, precipitation). Verified in game (2026-10-18): the stored HHMM is
 // converted to seconds for GameOptions.TimeOfDay and the weather attributes are honoured.
-func (c *Catalog) conditions(rng *pyrand.Random) (*int64, *int64, *float64, *float64, error) {
+func (c *Catalog) conditions(rng *pyrand.Random, mainlandOnly bool) (*int64, *int64, *float64, *float64, error) {
 	var tod *int64
 	if rng.Float64() < 0.7 {
 		tod = ip(TODs[rng.Intn(len(TODs))])
@@ -848,6 +848,17 @@ func (c *Catalog) conditions(rng *pyrand.Random) (*int64, *int64, *float64, *flo
 	combos, err := c.weatherCombos()
 	if err != nil {
 		return nil, nil, nil, nil, err
+	}
+	if mainlandOnly {
+		// Anthem mainland career presets are 0–8. Island fog and tropical
+		// storm presets are chosen by the island event definitions.
+		var mainland [][3]any
+		for _, combo := range combos {
+			if combo[0].(int64) <= 8 {
+				mainland = append(mainland, combo)
+			}
+		}
+		combos = mainland
 	}
 	if len(combos) > 0 && rng.Float64() < 0.5 {
 		w := combos[rng.Intn(len(combos))]
@@ -864,14 +875,26 @@ func (c *Catalog) conditions(rng *pyrand.Random) (*int64, *int64, *float64, *flo
 	return tod, nil, nil, nil, nil
 }
 
-// Generate makes the events of a rotation (month index, re-roll counter), seeded by both.
+// Generate reproduces the original mainland rotation from its month and re-roll.
 func (c *Catalog) Generate(month, n int64) ([]*Event, error) {
+	return c.generateMainland(month, n, EventsPerRotation, false)
+}
+
+func rotationEventID(month, n int64, index int) int64 {
+	return IDBase + month*160 + n*16 + int64(index)
+}
+
+func (c *Catalog) generateMainland(month, n int64, limit int, mainlandOnly bool) ([]*Event, error) {
 	rng := pyrand.NewString(fmt.Sprintf("fh2mp-rivals-%d-%d", month, n))
 	names, err := c.Names()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := c.q("SELECT id, route, length_m FROM v_tracks WHERE active=1 AND closed=1 AND length_m BETWEEN 1500 AND 3700 ORDER BY id")
+	query := "SELECT id, route, length_m FROM v_tracks WHERE active=1 AND closed=1 AND length_m BETWEEN 1500 AND 3700"
+	if mainlandOnly {
+		query += " AND id IN (SELECT id FROM Tracks WHERE MediaTrack=542)"
+	}
+	rows, err := c.q(query + " ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -905,7 +928,7 @@ func (c *Catalog) Generate(month, n int64) ([]*Event, error) {
 	pyrand.Shuffle(rng, kinds)
 	var events []*Event
 	used := map[*Theme]bool{}
-	for k := 0; k < len(tracks) && k < EventsPerRotation; k++ {
+	for k := 0; k < len(tracks) && k < limit; k++ {
 		tid, length := tracks[k].id, tracks[k].length
 		kind := kinds[k%len(kinds)]
 		var pool []*Theme
@@ -925,7 +948,7 @@ func (c *Catalog) Generate(month, n int64) ([]*Event, error) {
 			tname = fmt.Sprintf("Circuit %d", tid)
 		}
 		tname = trunc(tname, 60)
-		tod, weather, wetness, precip, err := c.conditions(rng)
+		tod, weather, wetness, precip, err := c.conditions(rng, mainlandOnly)
 		if err != nil {
 			return nil, err
 		}
@@ -933,7 +956,7 @@ func (c *Catalog) Generate(month, n int64) ([]*Event, error) {
 		if short == "" {
 			short = tname
 		}
-		e := &Event{ID: IDBase + month*160 + n*16 + int64(k), Track: tid, Laps: 1, Length: length, Kind: theme.Kind, Attrs: theme.Attrs, Cls: theme.Cls,
+		e := &Event{ID: rotationEventID(month, n, k), Track: tid, Laps: 1, Length: length, Kind: theme.Kind, Attrs: theme.Attrs, Cls: theme.Cls,
 			Name: trunc(theme.Title+": "+short, 120), TrackName: tname, Phrase: theme.Phrase, Tod: tod, Weather: weather, Wetness: wetness, Precip: precip}
 		if e.Description, err = c.Describe(e, tname); err != nil {
 			return nil, err
