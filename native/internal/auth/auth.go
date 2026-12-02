@@ -373,6 +373,7 @@ type Service struct {
 	BlockedWords []string
 	cache        map[string]*cacheEnt
 	cacheMu      sync.Mutex
+	gameUse      map[string]float64 // token hash -> last request that carried it as X-FH2MP-Token (a game), for Login's session keep
 	banCache     map[int64]banEnt
 	secret       []byte
 	Scale        float64
@@ -411,7 +412,7 @@ func NewService(d *db.DB, env, mode, registration, tokenIP string) (*Service, er
 		}
 	}
 	s := &Service{DB: d, Env: env, Mode: mode, Registration: registration, TokenIP: tokenIP, Clock: func() float64 { return float64(time.Now().UnixNano()) / 1e9 },
-		Limits: NewRateLimiter(), cache: map[string]*cacheEnt{}, banCache: map[int64]banEnt{}}
+		Limits: NewRateLimiter(), cache: map[string]*cacheEnt{}, gameUse: map[string]float64{}, banCache: map[int64]banEnt{}}
 	s.BlockedFile = loadBlocklist(os.Getenv("FH2MP_BLOCKLIST"))
 	s.Blocked = s.BlockedFile
 	scale := 1.0
@@ -709,6 +710,7 @@ func (s *Service) forget(hashes [][]byte) {
 	s.cacheMu.Lock()
 	for _, h := range hashes {
 		delete(s.cache, string(h))
+		delete(s.gameUse, string(h))
 	}
 	s.cacheMu.Unlock()
 }
@@ -767,23 +769,28 @@ func (s *Service) Login(ip, challenge, pubkeyB64, sigB64, client string) (string
 	rand.Read(tb)
 	token := "fh2." + B64u(tb)
 	now := s.Clock()
-	type sess struct {
-		client   string
-		lastUsed float64
-	}
 	var old [][]byte
-	var rows []sess
+	var rows []sessionRow
+	var kept, dropped []sessionRow
 	err = s.DB.Do(func(t *db.Tx) error {
 		rs, err := t.Query("SELECT token_hash, client, last_used FROM auth_sessions WHERE xuid=?", xuid)
 		if err != nil {
 			return err
 		}
 		for _, r := range rs {
-			old = append(old, append([]byte(nil), r.Any("token_hash").([]byte)...))
-			rows = append(rows, sess{r.Str("client"), r.Float("last_used")})
+			rows = append(rows, sessionRow{hash: append([]byte(nil), r.Any("token_hash").([]byte)...), client: r.Str("client"), lastUsed: r.Float("last_used")})
 		}
-		if _, err := t.Exec("DELETE FROM auth_sessions WHERE xuid=?", xuid); err != nil {
-			return err
+		// A session the game is using right now stays alive: the game reads its token once, at Play, and cannot refresh it, so ending it
+		// would refuse the running game's invites and web services 401 until a restart. Every other token of the account ends as before.
+		for i := range rows {
+			rows[i].gameUsed = s.gameUsed(rows[i].hash)
+		}
+		kept, dropped = splitSessions(rows, now)
+		for _, d := range dropped {
+			old = append(old, d.hash)
+			if _, err := t.Exec("DELETE FROM auth_sessions WHERE token_hash=?", d.hash); err != nil {
+				return err
+			}
 		}
 		c := client
 		if len(c) > 120 {
@@ -823,12 +830,14 @@ func (s *Service) Login(ip, challenge, pubkeyB64, sigB64, client string) (string
 		if newClient != "" {
 			nc = newClient
 		}
-		text := "auth.session_replaced " + diag.KV(diag.KVP{K: "xuid", V: fmt.Sprintf("%#x", xuid)}, diag.KVP{K: "replaced", V: len(rows)}, diag.KVP{K: "old_client", V: oc},
-			diag.KVP{K: "old_idle_s", V: idle}, diag.KVP{K: "new_client", V: nc})
-		if idle < SessionLiveS {
-			log.Warn(text + ": the old token was in use moments ago, whoever holds it now gets 401")
+		kv := diag.KV(diag.KVP{K: "xuid", V: fmt.Sprintf("%#x", xuid)}, diag.KVP{K: "replaced", V: len(dropped)},
+			diag.KVP{K: "kept", V: len(kept)}, diag.KVP{K: "old_client", V: oc}, diag.KVP{K: "old_idle_s", V: idle}, diag.KVP{K: "new_client", V: nc})
+		if len(kept) > 0 {
+			log.Warn("auth.session_kept " + kv + ": the game is still using the old token, so its session stays (its own idle/hard limits apply)")
+		} else if idle < SessionLiveS {
+			log.Warn("auth.session_replaced " + kv + ": the old token was in use moments ago, whoever holds it now gets 401")
 		} else {
-			log.Info(text)
+			log.Info("auth.session_replaced " + kv)
 		}
 	}
 	cl := client
@@ -837,6 +846,62 @@ func (s *Service) Login(ip, challenge, pubkeyB64, sigB64, client string) (string
 	}
 	s.event("login", ip, i64p(xuid), cl)
 	return token, &Account{Xuid: xuid, Gamertag: row.Str("gamertag"), Pubkey: pubkey}, SessionIdle, nil
+}
+
+// sessionRow is one auth_sessions row as Login reads it.
+type sessionRow struct {
+	hash     []byte
+	client   string
+	lastUsed float64
+	gameUsed float64 // last request that carried this token as X-FH2MP-Token; 0 = no game used it in this process
+}
+
+// splitSessions decides which of an account's tokens a replacing sign-in ends: a token the game is using (a request within
+// SessionLiveS) stays alive, everything else ends, including a launcher token that was used just as recently. Pure, so the rule is
+// tested without a database.
+func splitSessions(rows []sessionRow, now float64) (kept, dropped []sessionRow) {
+	for _, r := range rows {
+		if r.gameUsed > 0 && now-r.gameUsed < SessionLiveS {
+			kept = append(kept, r)
+		} else {
+			dropped = append(dropped, r)
+		}
+	}
+	return kept, dropped
+}
+
+// AuthenticateGame is Authenticate for a request that carried X-FH2MP-Token (the game, not the launcher): it also notes that a game is
+// using the token, so a later sign-in for the account keeps that session instead of ending it.
+func (s *Service) AuthenticateGame(token, ip string) (*Account, error) {
+	a, err := s.Authenticate(token, ip)
+	if err == nil {
+		s.markGameUsed(token)
+	}
+	return a, err
+}
+
+// markGameUsed records that the game sent a request with this token just now.
+func (s *Service) markGameUsed(token string) {
+	h := string(hashToken(token))
+	now := s.Clock()
+	s.cacheMu.Lock()
+	s.gameUse[h] = now
+	if len(s.gameUse) > 4096 { // every entry is a sign-in of the last 12 h; dropping stale ones keeps the map bounded
+		for k, t := range s.gameUse {
+			if now-t >= SessionIdle {
+				delete(s.gameUse, k)
+			}
+		}
+	}
+	s.cacheMu.Unlock()
+}
+
+// gameUsed is when a game last used this token, or 0.
+func (s *Service) gameUsed(hash []byte) float64 {
+	s.cacheMu.Lock()
+	t := s.gameUse[string(hash)]
+	s.cacheMu.Unlock()
+	return t
 }
 
 // ChallengeRaw is Challenge for binary protocols (the chat's auth.getChallenge): the challenge bytes and their lifetime in seconds.
@@ -971,6 +1036,17 @@ func (s *Service) Logout(token string) error {
 	})
 	s.forget([][]byte{h})
 	return err
+}
+
+// LiveSessions is how many usable sessions the account has (not revoked, not expired): after a Logout it is what the account still holds, which
+// can be a game's session that a later sign-in kept (Login) while the launcher that signed in later signs out again.
+func (s *Service) LiveSessions(xuid int64) (int, error) {
+	now := s.Clock()
+	r, err := s.DB.One("SELECT COUNT(*) FROM auth_sessions WHERE xuid=? AND revoked=0 AND expires>? AND hard_expires>?", xuid, now, now)
+	if err != nil {
+		return 0, err
+	}
+	return int(r.IntAt(0)), nil
 }
 
 // Account returns the stored account row (nil = none).

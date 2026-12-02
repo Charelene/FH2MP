@@ -145,6 +145,15 @@ int main(void)
         CHECK(t.dropped == 14 && t.count[top[0]] == 5);
     }
 
+    {   /* the census also fires when the system's commit charge is nearly full: a 16 GB PC dies below 1.25 x RAM, so the RAM stages
+           never reach it (report 4e561e98e5c73053, 2026-12-02) */
+        const unsigned long long GB = 1ull << 30;
+        CHECK(health_census_pressure(25 * GB, 23 * GB));              /* 92% */
+        CHECK(!health_census_pressure(25 * GB, 22 * GB));             /* 88% */
+        CHECK(health_census_pressure(25 * GB, 25 * GB * 90 / 100));   /* exactly 90% */
+        CHECK(!health_census_pressure(0, 25 * GB));                   /* the limit is not readable: never */
+    }
+
     CHECK(run_id_ok("ab12cd34"));
     CHECK(!run_id_ok("AB12CD34"));
     CHECK(!run_id_ok("ab12cd3"));

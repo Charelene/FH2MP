@@ -273,6 +273,7 @@ unit_shim_checks() {   # the shim checks that need a C compiler and nothing else
     run "shim tune gate" shim/tests/test_tune_gate.sh
     run "shim travel xp guard" shim/tests/test_travelxp_guard.sh
     run "shim entity list guard" shim/tests/test_entity_list_guard.sh
+    run "shim oom guard" shim/tests/test_oom_guard.sh
     run "shim event fix" shim/tests/test_event_fix.sh
     run "shim model unload guard" shim/tests/test_model_unload.sh
     run "shim zip manifest check" shim/tests/test_zipmanifest.sh
