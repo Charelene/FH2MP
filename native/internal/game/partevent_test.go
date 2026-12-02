@@ -36,7 +36,7 @@ func TestPartPolicyEventResetsOnlyTheOffendingPartInAnEvent(t *testing.T) {
 		}
 	}
 	if stock == nil {
-		t.Skip("no stock car in the catalog")
+		t.Fatal("no stock car in the catalog")
 	}
 	bad := append([]uint32(nil), stock...)
 	bad[12] = 987654321 // a part id no database has
