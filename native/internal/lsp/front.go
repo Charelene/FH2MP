@@ -733,7 +733,7 @@ func (c *Core) removeOldClient(r *Req, req *http.Request) {
 	if token == "" || c.Auth == nil {
 		return
 	}
-	acct, err := c.Auth.Authenticate(token, clientIP(req))
+	acct, err := c.Auth.AuthenticateGame(token, clientIP(req))
 	if err != nil {
 		if _, ok := err.(*auth.Error); ok {
 			return
@@ -960,7 +960,7 @@ func (c *Core) identify(rw respWriter, r *Req, req *http.Request) bool {
 	token := h.Get("X-FH2MP-Token")
 	if c.Auth != nil && c.Auth.Mode != "off" {
 		if token != "" {
-			acct, err := c.Auth.Authenticate(token, clientIP(req))
+			acct, err := c.Auth.AuthenticateGame(token, clientIP(req))
 			if err != nil {
 				ae, ok := err.(*auth.Error)
 				if !ok {
