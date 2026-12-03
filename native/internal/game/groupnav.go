@@ -21,7 +21,7 @@ func (w *World) groupRouteWorld() bool { return !w.Roadtrip && !w.Carmeet }
 
 // SetGroupSatNav handles message 52 from peer: node is the group route's road node, 0 = cleared.
 func (w *World) SetGroupSatNav(peer *Peer, node int32) {
-	if !w.groupRouteWorld() || peer.LobbyType != LobbyTypeFreeRoam {
+	if !w.groupRouteWorld() || !isFreeRoamType(peer.LobbyType) {
 		w.LogEvery([2]any{"groupnav-world", peer.Addr}, 60.0, fmt.Sprintf("%d group route (node %d) from owner %d ignored: the group route is a Free Roam feature (this world: road trip %s, car meet %s; the player's game is lobby type %d)",
 			peer.Addr.Port, node, peer.Owner, pyBool(w.Roadtrip), pyBool(w.Carmeet), peer.LobbyType), diag.Info)
 		return
