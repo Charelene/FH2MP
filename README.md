@@ -78,7 +78,8 @@ it needs an update before it can play.
 
 FH2MP 1.5.1 is made for Azimuth 1.0.4, FH2 Extra Options 0.6.1, FH2 Mod Platform 2.9.1, HonkHonk 1.0.0 and FH2 ANNA 1.2.4; Achievements
 1.0.2, NitroSystem 2.0.1, Underglow 1.1.1 and PoliceLightbars 0.2.2 are optional. Encore installs that combination from FH2MP's server
-(the authors' releases are the fallback) and checks every file against its pinned hash.
+(the authors' releases are the fallback) and checks every file against its pinned hash. LicencePlates 1.0.0 works online when a player installs it
+themselves; Encore does not install it.
 
 **Linux.** Azimuth runs under Wine/Proton. The game has to start with `WINEDLLOVERRIDES="winmm,dwrite,d3dcompiler_47=n,b"`, so Wine loads
 FH2 Extra Options (`winmm.dll`) and the FH2 Mod Platform (`DWrite.dll` and `d3dcompiler_47.dll`) instead of its own DLLs (see the
@@ -185,6 +186,9 @@ This project is **AI-assisted**. If that makes you close the tab, fair enough. I
   database with the add-on's own rows (`native/internal/addons`).
 - **[QuickChat](https://github.com/Trinculo54/QuickChat)** by Trinculo54 (optional): 16 fixed phrases in FH2 ANNA's menu; FH2MP carries
   the phrase a player picks to the other players of the world and shows it over the sender's car (`native/internal/game/quickchat.go`).
+- **[LicencePlates](https://github.com/Philipp55112/fh2-licence-plate)** by Philipp55112 (installed by the player, not by Encore): HORIZON licence plates on 335 cars with an
+  in-game plate editor, plate lamps and plates that fall off in crashes. FH2MP sends each player's plate to the others and draws it on
+  that player's car with the mod's own plate generator and files (`shim/src/plates.inc`, `native/internal/game/modsync.go`).
 
 Code contributed to FH2MP itself by **Trinculo54**: the Modded cars row of Event Options, the developer badge on name tags, quick chat and
 crash guards in the shim (and the in-game Guide's Xbox 360 and Xbox One looks, which moved to Encore with the Guide).
@@ -209,6 +213,9 @@ Third-party mods FH2MP uses (not part of FH2MP and not redistributed by it; Enco
   statements (copied into `native/internal/addons/lightbars.go`) on its car database.
 - **[QuickChat](https://github.com/Trinculo54/QuickChat)** by Trinculo54 (optional): 16 fixed phrases in FH2 ANNA's menu; FH2MP carries
   the phrase a player picks to the other players of the world and shows it over the sender's car (`native/internal/game/quickchat.go`).
+- **[LicencePlates](https://github.com/Philipp55112/fh2-licence-plate)** © Philipp55112. The shim calls the generator inside its 1.0.0
+  plugin (`PlateLight.dll`) and reads its data files
+  (`PlateLight.ini`, `PlateHide.csv`, `PlateEditor_*.bin`, its plate models and materials); none of its code is copied into FH2MP.
 
 Libraries the server and the release tool (`native/`) are built with (Go modules, compiled in; `native/go.mod` has the versions):
 

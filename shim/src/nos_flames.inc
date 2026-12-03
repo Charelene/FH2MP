@@ -86,9 +86,11 @@ static int nf_wanted(void *car)
     return 0;
 }
 
+static void pl_note_car(void *car);   /* plates.inc: other players' cars, for their plates */
 static void nf_car_update(void *car, float dt, float b, unsigned flag)
 {
     g_nf_car_update_orig(car, dt, b, flag);
+    if (car) pl_note_car(car);
     if (car && g_nf_share && nf_wanted(car)) {
         ULONGLONG now = GetTickCount64();
         unsigned char tips[NF_TIPS * NF_TIP], *pres = car_presentation(g_nf_img, car);
