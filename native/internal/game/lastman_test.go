@@ -161,7 +161,7 @@ func TestValidateEventCarsLeavesAParticipantInTheCarSelect(t *testing.T) {
 		}
 	}
 	if stock < 0 {
-		t.Skip("the catalog has no obtainable car")
+		t.Fatal("the catalog has no obtainable car")
 	}
 	ev := w.Event
 	ev.CarRule = &gameopts.Rule{Class: 3}

@@ -1,36 +1,15 @@
 #!/usr/bin/env bash
 # Checks src/gamedb_keep.inc (keeping another mod's car database while the server's is in mediaoverride, and putting it back offline):
-# what mediaoverride's database is taken for, on SQLite files Python makes with and without the platform's mark and on copies cut short,
+# what mediaoverride's database is taken for, on SQLite files Go makes with and without the platform's mark and on copies cut short,
 # what is kept online and put back offline (also once it was removed after being put back), and the list of FH2MP's copies
 # (gamedb-placed.txt) written to a file and read back.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-python3 -I - "$tmp" <<'PY'
-import os, sqlite3, sys
-d = sys.argv[1]
-for name, mark in (("plain.slt", 0), ("marked.slt", 0x46483244), ("other-id.slt", 0x46483245)):
-    c = sqlite3.connect(os.path.join(d, name))
-    c.execute("CREATE TABLE Data_Car (Id INTEGER PRIMARY KEY, Name TEXT)")
-    c.executemany("INSERT INTO Data_Car VALUES (?, ?)", [(i, "car %d" % i * 20) for i in range(400)])
-    c.execute(f"PRAGMA application_id = {mark}")
-    c.commit()
-    c.close()
-with open(os.path.join(d, "plain.slt"), "rb") as f:
-    whole = f.read()
-assert len(whole) >= 8 * 4096
-with open(os.path.join(d, "cut.slt"), "wb") as f:              # a copy stopped half way
-    f.write(whole[:len(whole) // 2])
-with open(os.path.join(d, "cut-old.slt"), "wb") as f:          # the same, with the page count not kept (SQLite before 3.7.0)
-    f.write(whole[:92] + bytes(4) + whole[96:len(whole) // 2])
-with open(os.path.join(d, "longer.slt"), "wb") as f:           # more bytes than its pages: still whole
-    f.write(whole + bytes(4096))
-with open(os.path.join(d, "not-sqlite.slt"), "wb") as f:
-    f.write(b"\0" * 68 + b"FH2D" + b"\0" * 100)
-with open(os.path.join(d, "short.slt"), "wb") as f:
-    f.write(whole[:80])
-PY
+# the eight SQLite files the checks below read, written by the driver of native/go.mod (shimcheck gamedb-keep checks what it wrote: the mark, the
+# rows, a page count that is kept and fits the file)
+(cd ../native && go run ./cmd/shimcheck gamedb-keep "$tmp")
 cat > "$tmp/t.c" <<'C'
 #include <stdio.h>
 #include <string.h>

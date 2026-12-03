@@ -30,7 +30,7 @@ func (h *fakeHub) Tools(string) string                      { return "" }
 func load(t *testing.T) (ops []any, results []any) {
 	f, err := os.Open("../../testdata/xbl.json.gz")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal("the frozen fixture is part of the repository:", err)
 	}
 	defer f.Close()
 	zr, err := gzip.NewReader(f)

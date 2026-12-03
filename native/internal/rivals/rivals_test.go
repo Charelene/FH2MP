@@ -48,7 +48,7 @@ type fixture struct {
 func load(t *testing.T) *fixture {
 	raw, err := os.ReadFile("../../testdata/rivals.json")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal("the frozen fixture is part of the repository:", err)
 	}
 	var f fixture
 	if err := json.Unmarshal(raw, &f); err != nil {

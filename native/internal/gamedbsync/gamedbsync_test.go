@@ -12,6 +12,7 @@ import (
 	"github.com/ulikunitz/xz"
 
 	"fh2mp/internal/addons"
+	"fh2mp/internal/prereq"
 )
 
 // a database with the two tables the lightbar statements read, laid out as the game's (only the columns they name), and a stock hood of
@@ -115,14 +116,14 @@ func TestLightbarsCopyHasTheDLLsRows(t *testing.T) {
 
 // The real server database, where the rig has one (skipped elsewhere): every one of the 31 bodies gets its two hoods.
 func TestLightbarsCopyOfTheServersDatabase(t *testing.T) {
-	path := filepath.Join("..", "..", "..", "azimuth", "win1", "fh2mp", FileName)
+	path := prereq.LocalPath(filepath.Join("..", "..", "..", "azimuth", "win1", "fh2mp", FileName), "azimuth", "win1", "fh2mp", FileName)
 	// a rig with the add-on has the lightbars copy in place and keeps the server's own next to it (tools/rig/signin)
 	data, err := os.ReadFile(path + ".before-lightbars")
 	if err != nil {
 		data, err = os.ReadFile(path)
 	}
 	if err != nil {
-		t.Skip("no server database on this machine:", err)
+		prereq.Missing(t, prereq.Data, "no server database on this machine: %v", err)
 	}
 	_, rows, err := buildVariant(data, addons.LightbarsStatements)
 	if err != nil {
