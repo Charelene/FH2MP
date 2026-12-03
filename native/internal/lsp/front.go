@@ -726,7 +726,7 @@ func (c *Core) removeOldClient(r *Req, req *http.Request) {
 	if token == "" || c.Auth == nil {
 		return
 	}
-	acct, err := c.Auth.Authenticate(token, clientIP(req))
+	acct, err := c.Auth.AuthenticateGame(token, clientIP(req))
 	if err != nil {
 		if _, ok := err.(*auth.Error); ok {
 			return
@@ -953,7 +953,7 @@ func (c *Core) identify(rw respWriter, r *Req, req *http.Request) bool {
 	token := h.Get("X-FH2MP-Token")
 	if c.Auth != nil && c.Auth.Mode != "off" {
 		if token != "" {
-			acct, err := c.Auth.Authenticate(token, clientIP(req))
+			acct, err := c.Auth.AuthenticateGame(token, clientIP(req))
 			if err != nil {
 				ae, ok := err.(*auth.Error)
 				if !ok {
@@ -1064,11 +1064,14 @@ func (c *Core) OnLogin(xuid int64, ip, token string) {
 	c.AnnounceAuth(xuid, ip, token, "")
 }
 
-// OnLogout is a launcher signing out (after the game exits, or a profile window closed): the connections that session's ticket opened end, and the
-// player's seats in lobby sessions, reservations and tickets go (xbl.DropPlayer). An account has one live session (a sign-in deletes the older ones,
-// auth.Login), so after its logout no game of the account is online; a game that ended without leaving its lobby session (closed window, crash) would
-// otherwise stay an active member for up to xbl.ActiveMemberIdleSeconds and fill the lobby for the games that read the session (prod 2026-11-09,
-// see xbl.CountSessionMembers).
+// OnLogout is a launcher signing out (after the game exits, or a profile window closed): the connections that session's ticket opened end, and,
+// when no other session of the account is live, the player's seats in lobby sessions, reservations and tickets go (xbl.DropPlayer).
+//
+// A sign-in no longer ends every other session: one the game is using stays alive (auth.Login, auth.SessionLiveS), so a running game can still
+// hold a session here when the launcher that signed in later signs out again. Its seats, reservations and tickets are still in use, so the
+// account-wide cleanup waits for the account's last live session; that session's own game ending leaves them to xbl's idle sweep
+// (xbl.ActiveMemberIdleSeconds), the same as a game that closes its window or crashes. A game that ended without leaving its lobby session
+// would otherwise fill the lobby for up to that timeout (prod 2026-11-09, see xbl.CountSessionMembers).
 func (c *Core) OnLogout(xuid int64, token string) {
 	tkey := auth.UdpTicketKey(token)
 	f := &c.front
@@ -1080,6 +1083,17 @@ func (c *Core) OnLogout(xuid int64, token string) {
 	}
 	f.mu.Unlock()
 	c.Xbl.AnnounceLogout(xuid, tkey)
+	if c.Auth != nil {
+		n, err := c.Auth.LiveSessions(xuid)
+		if err != nil {
+			// Unknown: keep the seats rather than risk disrupting a game that is still using them; the idle sweep ends them later.
+			c.Warn(nil, fmt.Sprintf("auth: sessions of %#x after a logout: %v; the account's lobby state is left alone", xuid, err))
+			return
+		}
+		if n > 0 {
+			return
+		}
+	}
 	c.Xbl.DropPlayer(fmt.Sprint(xuid))
 }
 
