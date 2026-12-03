@@ -211,6 +211,7 @@ type Event struct {
 	GoMs                 uint64         // the start time MsgStartRace carried; a resend carries the same one
 	RaceHeard            map[*Peer]bool // participants that sent a score message since the start (they have the start message)
 	StartResends         int            // resend rounds done (StartResendSeconds)
+	LastMan              *LastManState  // Last Man Standing: the end rule state (lastman.go); nil in every other event
 }
 
 // Gm is the Car Meet game-mode invite state.
@@ -258,8 +259,9 @@ type rxState struct {
 
 // World is one lobby: the peers of one world with their own race / Road Trip state (= fh2mp_server.Server).
 type World struct {
-	standinApplied bool // the last CheckParts put a stand-in car in place of a custom car (objhandle keeps the real version)
-	addonApplied   bool // the last CheckParts put a stock part in place of an add-on's (objhandle keeps the real version)
+	standinApplied bool          // the last CheckParts put a stand-in car in place of a custom car (objhandle keeps the real version)
+	addonReal      *relayVariant // with addonApplied: the version the others who have the add-on get when it is not the object as sent (an event repair that keeps the lightbar)
+	addonApplied   bool          // the last CheckParts put a stock part in place of an add-on's (objhandle keeps the real version)
 	Tag            string
 	Out            *LogOut
 	Clk            Clock
@@ -333,7 +335,11 @@ type World struct {
 	FreeRoamLaps         int64
 	FreeRoamEndCondition int64
 	Event                *Event
-	ModdedCars           bool // the leader allowed car packs' own cars in the pending or running event (eventopts.go)
+	ModdedCars           bool            // the leader allowed car packs' own cars in the pending or running event (eventopts.go)
+	LastMan              bool            // the leader picked Last Man Standing for the pending or running event (lastman.go)
+	lmFinalLaps          uint64          // the lap count of the final lap while Last Man Standing runs its final, 0 outside it (lastman.go)
+	lastManPrev          *lmSavedOptions // the leader's own laps and teams before Last Man Standing wrote its options (lastman.go)
+	lmToastSeq           uint32          // the id of the last Last Man Standing pop-up
 
 	raceClock    [2]int64
 	raceProgress struct {
