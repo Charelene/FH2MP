@@ -66,6 +66,7 @@ lane_unit() {
     run "release versions" release/test_versions.sh
     run "shim sha256" shim/tests/test_sha256.sh
     run "shim inflate" shim/tests/test_inflate.sh
+    run "shim winsock owner" shim/tests/test_winsock_owner.sh
     run "shim gamedb keep" shim/tests/test_gamedb_keep.sh
     run "shim session age" shim/tests/test_session_age.sh
     run "shim session switches" shim/tests/test_session_switches.sh
