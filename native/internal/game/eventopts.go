@@ -124,7 +124,7 @@ func (h *Hub) eventoptsHandle(data []byte, addr Addr, only *World) {
 		return
 	}
 	// an event options request names no car: byte 52 is the choice
-	world, peer, key := h.findAuthedCar(only, h.eventoptsRoutes(only), xuid, data, now, false)
+	world, peer, key := h.sideAuthed(only, h.eventoptsRoutes(only), xuid, data, now, false, addr)
 	if world == nil {
 		if ok, skipped := sideRate.Allow([2]any{"eo-unmatched", xuid}, rejectLogSeconds); ok {
 			extra := ""

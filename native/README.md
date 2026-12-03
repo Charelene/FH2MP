@@ -22,7 +22,7 @@ unavailable there.
 
 ## Reading guide
 - Game server: `cmd/fh2mp-server/main.go` (flags, env), then `internal/game/hub.go` (where a datagram goes), then `internal/game/world.go` (one world).
-- LSP: `cmd/fh2mp-lsp/main.go`, then `internal/lsp/router.go` (which handler gets which request).
+- LSP: `cmd/fh2mp-lsp/main.go`, then `internal/lsp/front.go` (`Core.handle`: which path goes where) and `internal/lsp/handlers.go` (the Turn 10 service calls).
 
 ## Rules
 - Every world is owned by exactly one goroutine; the hub goroutine changes shared tables only while the workers are paused (`internal/game/workers.go`).

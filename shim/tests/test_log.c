@@ -46,6 +46,24 @@ int main(int argc, char **argv)
     CHECK(g_log_lock == 1);
     log_raw(" of a line\n");
     CHECK(g_log_lock == 0);
+    /* a line begun inside a line on the same thread (an exception handler that logs) nests: its newline does not give the lock back, the outer
+     * line's does (the inner newline used to release it while the outer line was still being written) */
+    log_begin();
+    log_raw("outer");
+    log_begin();
+    log_raw("inner line\n");
+    CHECK(g_log_lock == 1 && g_log_owner == GetCurrentThreadId());
+    log_raw(" rest of the outer line\n");
+    CHECK(g_log_lock == 0 && g_log_owner == 0);
+    /* a thread that ends in the middle of a line: another thread takes the lock over after 2 s instead of spinning for ever */
+    {
+        HANDLE t = CreateThread(NULL, 0, logger, (void *)"a line without its newline", 0, NULL);
+        CHECK(WaitForSingleObject(t, 10000) == WAIT_OBJECT_0);
+        CloseHandle(t);
+        CHECK(g_log_lock == 1);
+        CHECK(second_thread_logs());
+        CHECK(g_log_lock == 0 && g_log_owner == 0 && g_log_taken_from == 0);
+    }
     /* with a log file the lines are written: words of the keep-list pass the release filter, the rest is dropped */
     {
         wchar_t path[MAX_PATH];

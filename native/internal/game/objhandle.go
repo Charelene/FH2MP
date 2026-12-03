@@ -179,32 +179,29 @@ func (w *World) roadTripPlayerUpdate(peer *Peer, addr Addr, seq, size int, paylo
 		val  uint64
 	}
 	var seen []sv
-	func() {
-		defer func() { _ = recover() }()
-		for pr.Pos+3 <= size {
-			vid, err := pr.Bits(3)
-			if err != nil {
-				return
-			}
-			if vid == 0 {
-				v, err := pr.Bits(4)
-				if err != nil {
-					return
-				}
-				seen = append(seen, sv{"State", v})
-			} else {
-				name := "XPOnDestinationJoin"
-				if vid == 1 {
-					name = "CompletedEventCount"
-				}
-				v, err := pr.Bits(32)
-				if err != nil {
-					return
-				}
-				seen = append(seen, sv{name, v})
-			}
+	for pr.Pos+3 <= size {
+		vid, err := pr.Bits(3)
+		if err != nil {
+			break
 		}
-	}()
+		if vid == 0 {
+			v, err := pr.Bits(4)
+			if err != nil {
+				break
+			}
+			seen = append(seen, sv{"State", v})
+		} else {
+			name := "XPOnDestinationJoin"
+			if vid == 1 {
+				name = "CompletedEventCount"
+			}
+			v, err := pr.Bits(32)
+			if err != nil {
+				break
+			}
+			seen = append(seen, sv{name, v})
+		}
+	}
 	rows := make([]string, len(seen))
 	for i, s := range seen {
 		rows[i] = fmt.Sprintf("('%s', %d)", s.name, s.val)

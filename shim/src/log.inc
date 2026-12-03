@@ -4,23 +4,50 @@
  * declares g_log; shim/tests/test_log.sh runs it on its own. */
 static volatile LONG g_log_lock;
 static volatile DWORD g_log_owner;
+static int g_log_depth;                  /* lines the owner began and has not ended: a handler that logs on a thread already in a line nests */
+static volatile DWORD g_log_taken_from;  /* the thread a waiter took the lock over from (0 none), named in the next line */
+#ifndef FH2MP_DEBUG_BUILD
+static int g_ll;
+#endif
+
+/* A waiter takes the lock over after this long: a line held that long never ends (a line without its newline, or a thread that ended in it). */
+#define LOG_TAKEOVER_MS 2000
+
+static void log_raw(const char *s);
 
 static void log_lock(void)
 {
-    DWORD me = GetCurrentThreadId();
+    DWORD me = GetCurrentThreadId(), start;
 
     if (g_log_owner == me) {
-        return; /* re-entrant on the same thread */
+        g_log_depth++; /* re-entrant on the same thread: the lock is given back when the outer line ends */
+        return;
     }
+    start = GetTickCount();
     while (InterlockedCompareExchange(&g_log_lock, 1, 0) != 0) {
+        DWORD was = g_log_owner;
+        if (was && GetTickCount() - start > LOG_TAKEOVER_MS &&
+            (DWORD)InterlockedCompareExchange((volatile LONG *)&g_log_owner, (LONG)me, (LONG)was) == was) {
+            /* the lock stays taken (1); the old owner no longer matches g_log_owner, so its newline, if it ever comes, releases nothing */
+            g_log_depth = 1;
+            g_log_taken_from = was;
+#ifndef FH2MP_DEBUG_BUILD
+            g_ll = 0; /* its half line is dropped */
+#endif
+            return;
+        }
         SwitchToThread();
     }
     g_log_owner = me;
+    g_log_depth = 1;
 }
 
 static void log_unlock(void)
 {
     if (g_log_owner == GetCurrentThreadId()) {
+        if (--g_log_depth > 0) {
+            return;
+        }
         g_log_owner = 0;
         InterlockedExchange(&g_log_lock, 0);
     }
@@ -29,7 +56,6 @@ static void log_unlock(void)
 /* log_begin() takes the lock; a string ending in '\n' releases it, so each line is atomic */
 #ifndef FH2MP_DEBUG_BUILD
 static char g_line[1024];
-static int g_ll;
 /* FH2MP_LOG_KEEP: more of the release log without a debug build. "all", or words like the ones below, separated by commas ("xhr#,arg["). */
 static char g_log_keep[128];
 
@@ -52,7 +78,7 @@ static int line_wanted(const char *l, int n)
                                        "refus", "crash", "xsbody", "xstoken", "mmtimeout", "mmtoast", "online-setup", "bindfix", "gamedb:", "timelock:", "rivalsleave", "bucketcars", "matchpoll", "sample", "carprobe", "probe:", "lighting:", "honk:", "grid:", "mods:", "nitro:", "underglow:",
                                        "xhr:", "winsock:", "placement:", "netstrings:", "torqueload:", "nulltorque", "speedpb:", "cinematics:",
                                        "festivalgrid:", "invitetype:", "ticket:", "tools:", "offline:", "rebound", "redirect:", "serverport:", "secureip:", "hook:", "perf:", "health:", "diag:", "partyhud:", "carpool:", "racewait:", "zipguard:",
-                                       "plates:", "camanim:", "complookup:", "dtconv:", "garagerating:", "carphysics:", "modelguard:", "travelxp:", "carroom:", "netwatch:", "carwait:", 0};
+                                       "plates:", "camanim:", "complookup:", "dtconv:", "garagerating:", "carphysics:", "modelguard:", "travelxp:", "carroom:", "netwatch:", "carwait:", "lock taken over", 0};
     int i;
     const char *word;
     for (i = 0; keep[i]; i++) {
@@ -161,6 +187,16 @@ static void log_wide(const wchar_t *w)
 static void log_begin(void)
 {
     log_lock();
+    if (g_log_taken_from) {
+        DWORD was = g_log_taken_from;
+        g_log_taken_from = 0;
+        g_log_depth++; /* the note is a line of its own inside this one */
+        log_raw("[");
+        log_dec(GetTickCount());
+        log_raw("] log: lock taken over from thread ");
+        log_dec(was);
+        log_raw(", which held it for more than 2 s without ending its line\n");
+    }
     log_raw("[");
     log_dec(GetTickCount());
     log_raw("] ");

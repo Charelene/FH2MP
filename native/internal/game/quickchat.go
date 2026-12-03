@@ -93,7 +93,7 @@ func (h *Hub) quickchatName(xuid uint64) []byte {
 // setGamertag keeps a gamertag for quick chat's senders ("name <xuid hex> <gamertag as UTF-8 hex>" on the control port).
 func (h *Hub) setGamertag(xuid uint64, tag string) {
 	if _, has := h.Gamertags[xuid]; len(h.Gamertags) >= quickchatMaxNames && !has {
-		h.Gamertags = map[uint64]string{}
+		capXuidMap(&h.Gamertags, h.liveXuids())
 	}
 	if r := []rune(tag); len(r) > quickchatTagRunes {
 		tag = string(r[:quickchatTagRunes])
@@ -124,7 +124,7 @@ func (h *Hub) quickchatHandle(data []byte, addr Addr, only *World) {
 		return
 	}
 	// a quick chat request names no car: byte 52 is the message number's
-	world, peer, key := h.findAuthedCar(only, h.quickchatRoutes(only), xuid, data, now, false)
+	world, peer, key := h.sideAuthed(only, h.quickchatRoutes(only), xuid, data, now, false, addr)
 	if world == nil {
 		if ok, skipped := sideRate.Allow([2]any{"qc-unmatched", xuid}, rejectLogSeconds); ok {
 			why, expected := h.whyUnmatchedCar(xuid, data, now, false)

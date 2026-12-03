@@ -164,6 +164,7 @@ static void *honk_sound(unsigned index)
         *(unsigned *)info=0xd8; *(unsigned *)(info+4)=length;
         /* OPENMEMORY | CREATESAMPLE | 3D | LOOP_NORMAL | 3D_WORLDRELATIVE | 3D_INVERSEROLLOFF, as HonkHonk */
         r=g_honk_fmod.create_sound(g_honk_core,wav,0x800|0x100|0x10|0x2|0x80000|0x100000,info,&sound);
+        HeapFree(GetProcessHeap(),0,wav); /* FMOD_OPENMEMORY (0x800) copies the data into FMOD's own buffers (not _POINT, not NONBLOCKING): ours can go now */
         if(r==0 && sound) {
             const honk_sample *s=g_honk_samples+index;
             if(s->loop_end>s->loop_start) g_honk_fmod.set_loop_points(sound,s->loop_start,2,s->loop_end-1,2);

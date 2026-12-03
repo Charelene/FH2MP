@@ -9,7 +9,7 @@ static unsigned long long txg_divisor(unsigned long long rcx)
 
 /* The game's own rounding at game+0x66a48d..0x66a49a, for the test: (xp - 1 + step) / step, one less when the remainder is negative, times step: xp
  * rounded up to a multiple of step. */
-static int txg_round(int xp, int step)
+static __attribute__((unused)) int txg_round(int xp, int step)
 {
     int n = xp - 1 + step, q = n / step, r = n % step;
 

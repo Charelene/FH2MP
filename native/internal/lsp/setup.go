@@ -361,6 +361,13 @@ func (c *Core) Serve(bind string, port int) error {
 			timeout = time.Duration(f * float64(time.Second))
 		}
 	}
+	writeTimeout := 120 * time.Second // a response not written in this long (a client that stopped reading) loses its connection and its slot
+	if s := os.Getenv("FH2MP_LSP_WRITE_TIMEOUT"); s != "" {
+		var f float64
+		if _, err := fmt.Sscan(s, &f); err == nil && f > 0 {
+			writeTimeout = time.Duration(f * float64(time.Second))
+		}
+	}
 	ln, err := net.Listen("tcp", net.JoinHostPort(bind, fmt.Sprint(port)))
 	if err != nil {
 		return err
@@ -368,12 +375,10 @@ func (c *Core) Serve(bind string, port int) error {
 	if bind != "127.0.0.1" && bind != "::1" && bind != "localhost" {
 		c.Log(nil, fmt.Sprintf("WARNING: listening on %s, not loopback: put the proxy in front (ops/nginx) and keep this port closed to the internet", bind))
 	}
-	srv := &http.Server{Handler: c, ReadTimeout: timeout, IdleTimeout: timeout, ErrorLog: nil}
+	srv := &http.Server{Handler: c, ReadTimeout: timeout, WriteTimeout: writeTimeout, IdleTimeout: timeout, ErrorLog: nil}
 	c.Log(nil, fmt.Sprintf("fh2mp LSP listening on %s:%d", bind, port))
 	return srv.Serve(&limitListener{Listener: ln, slots: make(chan struct{}, threads)})
 }
-
-var _ = strings.Join
 
 // setupLauncherAPI builds the /v1 API around the identity service.
 func (c *Core) setupLauncherAPI() {

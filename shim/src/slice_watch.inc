@@ -194,6 +194,7 @@ static int slice_watch_front_slot(unsigned long long map_size, unsigned long lon
 }
 
 #ifndef SLICE_WATCH_LOGIC_ONLY
+#include "mem_readable.inc" /* mem_readable */
 /* azimuth.exe 1.0.4: the three functions hooked, and the retire pass whose bytes fix the field offsets read above (its first 0x60 bytes carry +0x14c0,
  * +0x130, +0x128, +0x120 and +0x118). Every byte compared: a different Azimuth build is left alone. */
 #define SLICE_WATCH_RVA_RENAME 0x1c95c0u
@@ -305,7 +306,7 @@ static int slice_watch_hook(void)
     if (GetEnvironmentVariableW(L"FH2MP_NO_SLICEWATCH", env, 8) != 0) {
         return 0;
     }
-    if (!game || !g_api || !g_mod || IsBadReadPtr(az + SLICE_WATCH_RVA_RETIRE, sizeof g_sw_retire_code) ||
+    if (!game || !g_api || !g_mod || !mem_readable(az + SLICE_WATCH_RVA_RETIRE, sizeof g_sw_retire_code) ||
         bytes_first_diff(az + SLICE_WATCH_RVA_RETIRE, g_sw_retire_code, sizeof g_sw_retire_code) >= 0 ||
         bytes_first_diff(az + SLICE_WATCH_RVA_RENAME, g_sw_rename_code, sizeof g_sw_rename_code) >= 0 ||
         bytes_first_diff(az + SLICE_WATCH_RVA_INSTALL, g_sw_install_code, sizeof g_sw_install_code) >= 0 ||

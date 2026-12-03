@@ -154,8 +154,19 @@ func PowOK(challengeRaw, pubkey []byte, counter uint64, bits int) bool {
 	buf := append(append(append([]byte(nil), challengeRaw...), pubkey...), 0, 0, 0, 0, 0, 0, 0, 0)
 	binary.BigEndian.PutUint64(buf[len(buf)-8:], counter)
 	h := sha256.Sum256(buf)
-	n := new(big.Int).SetBytes(h[:])
-	return new(big.Int).Rsh(n, uint(256-bits)).Sign() == 0
+	if bits <= 0 {
+		return true
+	}
+	if bits > len(h)*8 {
+		return false
+	}
+	for i := 0; i < bits/8; i++ {
+		if h[i] != 0 {
+			return false
+		}
+	}
+	rem := bits % 8
+	return rem == 0 || h[bits/8]>>(8-rem) == 0
 }
 
 // NormIP strips an IPv4-mapped prefix.
@@ -383,6 +394,8 @@ type Service struct {
 	PowMax       int
 	OnChange     func(xuid int64)
 	OnRevoke     func(xuid int64)
+	nonceMu      sync.Mutex
+	nonceSwept   float64 // when expired nonces were last deleted: at most once a minute, not inside every challenge's write transaction
 }
 
 func oneOf(v string, allowed []string) bool {
@@ -539,9 +552,17 @@ func (s *Service) openChallengeRaw(raw []byte) ([]byte, int, error) {
 			fmt.Sprintf("challenge is %.0f s old, allowed 0 to %.0f s (negative = the client's clock is ahead)", now-ts, ChallengeTTL))
 	}
 	var used bool
+	s.nonceMu.Lock()
+	sweep := now-s.nonceSwept >= 60
+	if sweep {
+		s.nonceSwept = now
+	}
+	s.nonceMu.Unlock()
 	err := s.DB.Do(func(t *db.Tx) error {
-		if _, err := t.Exec("DELETE FROM auth_nonces WHERE expires < ?", now); err != nil {
-			return err
+		if sweep { // an expired nonce left a little longer is harmless: its challenge is refused as too old before the nonce is looked at
+			if _, err := t.Exec("DELETE FROM auth_nonces WHERE expires < ?", now); err != nil {
+				return err
+			}
 		}
 		res, err := t.Exec("INSERT INTO auth_nonces (nonce, expires) VALUES (?, ?) ON CONFLICT DO NOTHING", body[9:25], ts+ChallengeTTL)
 		if err != nil {

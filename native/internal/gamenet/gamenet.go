@@ -3,7 +3,6 @@
 package gamenet
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
@@ -61,10 +60,13 @@ const (
 	perIP          = 3
 )
 
-// Tunnel timeouts (variables so the tests can shorten them).
+// Tunnel timeouts and the unproven limit (variables so the tests can change them). maxUnproven is how many connections may wait at once for their
+// first game connection or signed side-channel request when UDP auth is not "required" (then anybody may open one): the other connections of
+// maxConnections stay for players whose traffic proved itself, so a flood of empty connections cannot take every slot.
 var (
 	helloSeconds = 10.0
 	idleSeconds  = 60.0
+	maxUnproven  = 64
 )
 
 type pcgRand struct{ r *mrand.Rand }
@@ -188,6 +190,7 @@ type Server struct {
 
 func httpSinks() *game.Sinks {
 	client := &http.Client{Timeout: 5 * time.Second}
+	quick := &http.Client{Timeout: 3 * time.Second} // the game-mode lookup holds up a lobby start: it waits less
 	return &game.Sinks{
 		Result: func(mode string, detail pyjson.Obj, log func(string)) {
 			body, err := pyjson.Dumps(pyjson.Obj{{K: "mode", V: mode}, {K: "detail", V: detail}}, pyjson.Opts{})
@@ -222,8 +225,7 @@ func httpSinks() *game.Sinks {
 			for i, x := range xuids {
 				parts[i] = strconv.FormatUint(x, 10)
 			}
-			c := &http.Client{Timeout: 3 * time.Second}
-			resp, err := c.Get(fmt.Sprintf("%s/admin/gamemode?type=%d&xuids=%s", game.LspURL, mode, strings.Join(parts, ",")))
+			resp, err := quick.Get(fmt.Sprintf("%s/admin/gamemode?type=%d&xuids=%s", game.LspURL, mode, strings.Join(parts, ",")))
 			if err != nil {
 				return "", "", err
 			}
@@ -241,6 +243,12 @@ func httpSinks() *game.Sinks {
 func New(cfg Config) (*Server, error) {
 	game.SetDataDir(dataDir())
 	s := &Server{cfg: cfg, clk: game.NewRealClock(), events: make(chan event, 8192)}
+	ok := false
+	defer func() { // a failed start leaves no socket or file open
+		if !ok {
+			s.closeAll()
+		}
+	}()
 	ip := bindIP(cfg.BindIP)
 	addr := &net.UDPAddr{IP: ip, Port: cfg.Port}
 	udp, err := net.ListenUDP("udp4", addr)
@@ -314,7 +322,24 @@ func New(cfg Config) (*Server, error) {
 	if s.ctl == nil {
 		hub.Idle.Error(fmt.Sprintf("control port udp/%d on 127.0.0.1 not bound (%v): the account service cannot send assign/auth/revoke/logout/pop to this server, so lobby placement, sign-in checks and kicks do not work", ctlPort, ctlErr))
 	}
+	ok = true
 	return s, nil
+}
+
+// closeAll closes what New opened.
+func (s *Server) closeAll() {
+	if s.udp != nil {
+		s.udp.Close()
+	}
+	if s.ctl != nil {
+		s.ctl.Close()
+	}
+	if s.tl != nil {
+		s.tl.Close()
+	}
+	if s.logf != nil {
+		s.logf.Close()
+	}
 }
 
 func (s *Server) readUDP() {
@@ -379,22 +404,24 @@ func (s *Server) serveConn(tc *tconn) {
 		n, err := tc.c.Read(chunk)
 		if n > 0 {
 			buf = append(buf, chunk[:n]...)
-			for len(buf) >= 2 {
-				fl := int(binary.BigEndian.Uint16(buf))
+			off := 0 // frames are read from buf[off:]; what is left of the last one moves to the front, so buf keeps its one array
+			for len(buf)-off >= 2 {
+				fl := int(binary.BigEndian.Uint16(buf[off:]))
 				if fl > maxFrame {
 					s.events <- event{kind: 4, tc: tc, why: fmt.Sprintf("frame of %d bytes announced, limit %d (not our framing, or a corrupt stream)", fl, maxFrame)}
 					return
 				}
-				if len(buf) < 2+fl {
+				if len(buf)-off < 2+fl {
 					break
 				}
 				if fl > 0 {
-					s.events <- event{kind: 3, tc: tc, data: append([]byte(nil), buf[2:2+fl]...), addr: tc.addr}
+					s.events <- event{kind: 3, tc: tc, data: append([]byte(nil), buf[off+2:off+2+fl]...), addr: tc.addr}
 				} else {
 					s.events <- event{kind: 3, tc: tc, addr: tc.addr}
 				}
-				buf = buf[2+fl:]
+				off += 2 + fl
 			}
+			buf = buf[:copy(buf, buf[off:])]
 			if len(buf) > recvBuffer {
 				s.events <- event{kind: 4, tc: tc, why: fmt.Sprintf("%d bytes buffered without a complete frame (limit %d)", len(buf), recvBuffer)}
 				return
@@ -416,19 +443,25 @@ func (s *Server) tunnelAccept(c net.Conn) {
 	ra := c.RemoteAddr().(*net.TCPAddr)
 	ip := ra.IP.String()
 	s.tun.mu.RLock()
-	total, mine := len(s.tun.conns), 0
-	for a := range s.tun.conns {
+	total, mine, unproven := len(s.tun.conns), 0, 0
+	for a, tc := range s.tun.conns {
 		if a.IP == ip {
 			mine++
 		}
+		if !tc.side.Load() && !s.opened(a) {
+			unproven++
+		}
 	}
 	s.tun.mu.RUnlock()
-	if total >= maxConnections || mine >= perIP || !s.hub.TunnelAdmit(ip) {
+	openToAll := s.hub.UDPAuth != "required"
+	if total >= maxConnections || mine >= perIP || (openToAll && unproven >= maxUnproven) || !s.hub.TunnelAdmit(ip) {
 		why := "no player is signed in from this address (UDP auth required)"
 		if total >= maxConnections {
 			why = fmt.Sprintf("the server holds the maximum of %d connections", maxConnections)
 		} else if mine >= perIP {
 			why = fmt.Sprintf("this address already has %d connections", perIP)
+		} else if openToAll && unproven >= maxUnproven {
+			why = fmt.Sprintf("%d connections already wait for their first game connection or signed request (limit %d, UDP auth %s)", unproven, maxUnproven, s.hub.UDPAuth)
 		}
 		s.hub.Idle.LogEvery([2]any{"tunnel-refuse", why}, 60.0, "TCP connection refused: "+why, diag.Warn)
 		c.Close()
@@ -495,7 +528,6 @@ func (s *Server) Run() error {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() { <-sig; s.events <- event{kind: 5} }()
-	_ = context.Background
 	lastSweep := 0.0
 	nxtAt := 0.0
 	timer := time.NewTimer(10 * time.Millisecond)
@@ -531,6 +563,7 @@ func (s *Server) Run() error {
 		if wait < 0 {
 			wait = 0
 		}
+		timer.Reset(wait) // Go 1.23 timers: Reset drops a fire that was not received, so no stale tick comes through
 		select {
 		case ev := <-s.events:
 			if !handle(ev) {
@@ -546,7 +579,7 @@ func (s *Server) Run() error {
 					drained = true
 				}
 			}
-		case <-time.After(wait):
+		case <-timer.C:
 		}
 		if s.hub.Workers() > 0 {
 			nxtAt = s.hub.StepHub()

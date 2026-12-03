@@ -5,7 +5,7 @@
 
 /* game+0x305a20 (vec, n): when capacity - size < n, the new capacity is max(size + n, capacity + capacity / 2) (then game+0x305150 moves the
  * elements); otherwise nothing changes. -> the capacity after the call. */
-static unsigned long long crg_reserve(unsigned long long size, unsigned long long capacity, unsigned long long n)
+static __attribute__((unused)) unsigned long long crg_reserve(unsigned long long size, unsigned long long capacity, unsigned long long n)
 {
     unsigned long long grown;
 

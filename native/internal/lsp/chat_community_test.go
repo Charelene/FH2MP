@@ -25,7 +25,7 @@ type lobbyHub struct{ members []any }
 
 func (h *lobbyHub) Populations() (map[string][]string, bool) { return map[string][]string{}, true }
 func (h *lobbyHub) Control(string)                           {}
-func (h *lobbyHub) Tools(string) string                      { return "" }
+func (h *lobbyHub) ControlThenQuery(c, q string) pyjson.Obj  { h.Control(c); return h.Query(q) }
 func (h *lobbyHub) Query(q string) pyjson.Obj {
 	if q != "lobbies" {
 		return nil

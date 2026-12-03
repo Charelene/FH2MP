@@ -329,72 +329,6 @@ func (h *Hub) ControlText(text string, replyTo *Addr) {
 		} else {
 			h.Untrust(xuid)
 		}
-	case n == 3 && parts[0] == "tools":
-		tools := map[string]bool{}
-		for _, t := range strings.Split(parts[2], ",") {
-			tools[t] = true
-		}
-		valid := len(tools) > 0
-		for t := range tools {
-			if t != "redline" && t != "nitrosystem" {
-				valid = false
-			}
-		}
-		if !valid || CheaterPoolHours <= 0 {
-			why := "the cheater pool is off"
-			if CheaterPoolHours > 0 {
-				names := make([]string, 0, len(tools))
-				for t := range tools {
-					names = append(names, t)
-				}
-				sort.Strings(names)
-				if len(names) > 4 {
-					names = names[:4]
-				}
-				why = fmt.Sprintf("unknown tool name in %s", strListRepr(names))
-			}
-			h.ctlIgnored(parts, "tools message ignored: "+why)
-			return
-		}
-		xuid, err := parseHex(parts[1])
-		if err != nil {
-			h.ctlIgnored(parts, fmt.Sprintf("tools message ignored: xuid not hex (%v)", err))
-			return
-		}
-		if xuid == 0 {
-			h.ctlIgnored(parts, fmt.Sprintf("tools message ignored: xuid %#x out of range", xuid))
-			return
-		}
-		already := false
-		for _, x := range h.FlaggedNow() {
-			already = already || x == xuid
-		}
-		names := make([]string, 0, len(tools))
-		for t := range tools {
-			names = append(names, t)
-		}
-		sort.Strings(names)
-		h.Flag(xuid, "restricted tools: "+strings.Join(names, ","))
-		mixed := false
-		if !already {
-			for _, w := range h.Worlds.Values() {
-				for _, q := range w.Peers.Values() {
-					if q.Xuid == xuid && !h.worldPoolFits(w, xuid) {
-						mixed = true
-					}
-				}
-			}
-		}
-		if mixed {
-			h.Revoke(xuid)
-		}
-		if replyTo != nil {
-			if mixed {
-				h.ctlReply(replyTo, "tools", []byte("rejoin"))
-			} else {
-				h.ctlReply(replyTo, "tools", []byte("ok"))
-			}
-		}
 	case (n == 3 || n == 4) && parts[0] == "auth":
 		xuid, err := parseHex(parts[1])
 		if err != nil {
@@ -486,8 +420,8 @@ func (h *Hub) ControlText(text string, replyTo *Addr) {
 			h.ctlIgnored(parts, fmt.Sprintf("run message unreadable (%v)", err))
 			return
 		}
-		if len(h.Runs) >= 20000 {
-			h.Runs = map[uint64]string{}
+		if len(h.Runs) >= xuidMapCap {
+			capXuidMap(&h.Runs, h.liveXuids())
 		}
 		h.Runs[xuid] = diag.RunID(parts[2])
 	case n == 3 && parts[0] == "standins":
@@ -506,8 +440,10 @@ func (h *Hub) ControlText(text string, replyTo *Addr) {
 			return
 		}
 		got, owned, notes := h.parseStandins(parts[2])
-		if len(h.Standins) >= 20000 {
-			h.Standins, h.CustomCars = map[uint64]map[int64]int64{}, map[uint64]map[int64]bool{}
+		if len(h.Standins) >= xuidMapCap {
+			live := h.liveXuids()
+			capXuidMap(&h.Standins, live)
+			capXuidMap(&h.CustomCars, live)
 		}
 		h.Standins[xuid] = got
 		if h.CustomCars == nil {
@@ -547,8 +483,8 @@ func (h *Hub) ControlText(text string, replyTo *Addr) {
 			delete(h.Addons, xuid)
 			return
 		}
-		if len(h.Addons) >= 20000 {
-			h.Addons = map[uint64]map[string]bool{}
+		if len(h.Addons) >= xuidMapCap {
+			capXuidMap(&h.Addons, h.liveXuids())
 		}
 		h.Addons[xuid] = set
 		if fmt.Sprint(had) != fmt.Sprint(set) {
@@ -670,6 +606,7 @@ func (h *Hub) mapStatus() pyjson.Obj {
 	status := h.lobbyStatus()
 	lobbies := status[0].V.([]any)
 	rows := map[[2]string]*pyjson.Obj{}
+	copies := make([]*pyjson.Obj, len(lobbies)) // Set can grow a row, so each row is written back to its lobby at the end
 	for i := range lobbies {
 		o := lobbies[i].(pyjson.Obj)
 		id, _ := o.Get("id")
@@ -677,7 +614,7 @@ func (h *Hub) mapStatus() pyjson.Obj {
 		oc := o
 		lobbies[i] = oc
 		rows[[2]string{kind.(string), id.(string)}] = &oc
-		defer func(i int, p *pyjson.Obj) { lobbies[i] = *p }(i, &oc)
+		copies[i] = &oc
 	}
 	for _, key := range h.Worlds.Keys() {
 		world, _ := h.Worlds.Get(key)
@@ -705,6 +642,9 @@ func (h *Hub) mapStatus() pyjson.Obj {
 			}
 			row.Set("cars", cars)
 		}
+	}
+	for i, p := range copies {
+		lobbies[i] = *p
 	}
 	return status
 }
@@ -1233,6 +1173,42 @@ func (h *Hub) refusedOpen(playerID uint64, addr Addr, now float64, why string) {
 	if now-h.authLogGet(addr.IP) > 10 { // the sweep clears the table past 5000 addresses
 		h.AuthLog[addr.IP] = now
 		h.Idle.Warnf("auth: refused OpenConnection of %#x from %s (%s; mode %s)", playerID, addr.IP, why, h.UDPAuth)
+	}
+}
+
+// xuidMapCap bounds the per-player tables the account service fills (runs, stand-ins, custom cars, add-ons): far above any real player count.
+const xuidMapCap = 20000
+
+// liveXuids is every player with a connected game connection or a sign-in that has not expired.
+func (h *Hub) liveXuids() map[uint64]bool {
+	live := map[uint64]bool{}
+	now := h.Clk.Mono()
+	for x, e := range h.Authed {
+		if e.until > now {
+			live[x] = true
+		}
+	}
+	for _, w := range h.Worlds.Values() {
+		for _, p := range w.Peers.Values() {
+			if p.Connected && p.Xuid != 0 {
+				live[p.Xuid] = true
+			}
+		}
+	}
+	return live
+}
+
+// capXuidMap makes room in a full per-player table: the entries of players who are not live go; only when every entry is live is the table
+// emptied (as before), so a full table never drops the state of the players who are playing while others' entries could go instead.
+func capXuidMap[V any](m *map[uint64]V, live map[uint64]bool) {
+	n := len(*m)
+	for x := range *m {
+		if !live[x] {
+			delete(*m, x)
+		}
+	}
+	if len(*m) == n {
+		*m = map[uint64]V{}
 	}
 }
 

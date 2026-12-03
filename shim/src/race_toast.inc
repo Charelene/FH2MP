@@ -31,6 +31,8 @@
  * empty name, an object outside the readable memory) leaves the game's own string, with one log line saying which. FH2MP_NO_RACETOAST=1 turns it off.
  * Not verified in a running game: that TrackId is already in the options when the toast is built, that the query's string object answers vslot
  * 0x38 like the Lobby strings, and how the toast looks (width of the longest names). */
+#include "mem_readable.inc" /* read_game_memory */
+
 #define RT_SITE_RVA 0x819767u        /* call helper_80cbb0 in OnShowPrompt */
 #define RT_PRE_RVA 0x80cbb0u
 #define RT_MGR_SLOT_RVA 0x34d6348u   /* g_NetworkGameManager (CLobby *) */
@@ -70,21 +72,23 @@ struct rt_stdstring {
     unsigned long long size, capacity;
 };
 
-static int rt_readable(const void *p, unsigned n)
+/* Copies n bytes of game memory at p to out; 0 when they cannot be read. A copy, not a check followed by a read: nothing faults when the memory
+ * goes away in between, and no guard page is touched (it used IsBadReadPtr). On the game's thread, so not VirtualQuery (mem_readable.inc). */
+static int rt_peek(const void *p, void *out, unsigned n)
 {
-    return p && (ULONG_PTR)p > 0x10000 && !IsBadReadPtr(p, n);
+    return p && (ULONG_PTR)p > 0x10000 && read_game_memory(p, out, n);
 }
 
 /* Virtual function `off` bytes into the vtable of a game object, or NULL when the object or its table is not readable memory. */
 static void *rt_vslot(void *obj, unsigned off)
 {
-    void **vt;
+    unsigned char *vt;
+    void *fn;
 
-    if (!rt_readable(obj, 8)) {
+    if (!rt_peek(obj, &vt, sizeof vt) || !rt_peek(vt + off, &fn, sizeof fn)) {
         return NULL;
     }
-    vt = *(void ***)obj;
-    return rt_readable((unsigned char *)vt + off, 8) ? *(void **)((unsigned char *)vt + off) : NULL;
+    return fn;
 }
 
 static void rt_addref(void *obj)
@@ -130,10 +134,13 @@ static void *rt_track_name(unsigned track, const char **why)
     rt_column_fn column;
     rt_text_fn text;
     const unsigned short *t;
+    unsigned short t0 = 0;
 
     wsprintfA(sql, "SELECT DisplayName FROM Tracks WHERE Id=%u", track);
     dbslot = g_rt_dbslot();
-    db = rt_readable(dbslot, 8) ? *dbslot : NULL;
+    if (!rt_peek(dbslot, &db, sizeof db)) {
+        db = NULL;
+    }
     query = (rt_query_fn)rt_vslot(db, 0x40);
     if (!query) {
         *why = "the game database interface is not there";
@@ -151,8 +158,7 @@ static void *rt_track_name(unsigned track, const char **why)
     col.size = 11;
     col.capacity = 15;
     got = column(rs, &tmp, &col);
-    if (rt_readable(got, 8) && *got) {
-        name = *got;
+    if (rt_peek(got, &name, sizeof name) && name) {
         rt_addref(name);
     }
     rt_release(tmp);
@@ -163,7 +169,7 @@ static void *rt_track_name(unsigned track, const char **why)
     }
     text = (rt_text_fn)rt_vslot(name, 0x38);
     t = text ? text(name) : NULL;
-    if (!rt_readable(t, 2) || !t[0]) {
+    if (!rt_peek(t, &t0, sizeof t0) || !t0) {
         rt_release(name);
         *why = "the track's name is empty";
         return NULL;
@@ -179,14 +185,14 @@ static void rt_apply(void **out)
     const char *why = "";
     void *name, *fmt = NULL, *made = NULL, *arg, *old;
 
-    mgr = rt_readable(g_rt_img + RT_MGR_SLOT_RVA, 8) ? *(unsigned char **)(g_rt_img + RT_MGR_SLOT_RVA) : NULL;
-    opts = rt_readable(mgr + RT_OPTS_OFFSET, 8) ? *(unsigned char **)(mgr + RT_OPTS_OFFSET) : NULL;
-    if (!rt_readable(opts, RT_ROUTE_OFFSET + 4)) {
+    mgr = opts = NULL;
+    if (!rt_peek(g_rt_img + RT_MGR_SLOT_RVA, &mgr, sizeof mgr) || !rt_peek(mgr + RT_OPTS_OFFSET, &opts, sizeof opts)) {
+        opts = NULL;
+    }
+    if (!rt_peek(opts + RT_TRACK_OFFSET, &track, sizeof track) || !rt_peek(opts + RT_ROUTE_OFFSET, &route, sizeof route)) {
         rt_log(0, 0, mgr ? "toast left as it is, the lobby has no event options" : "toast left as it is, there is no network manager");
         return;
     }
-    track = *(unsigned *)(opts + RT_TRACK_OFFSET);
-    route = *(unsigned *)(opts + RT_ROUTE_OFFSET);
     if (!g_rt_layout) {
         rt_log(track, route, "toast left as it is, its layout was not changed (see the racetoast layout line)");
         return;

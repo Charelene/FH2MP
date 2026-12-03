@@ -66,7 +66,18 @@ var (
 	extraRe = regexp.MustCompile(`^extra-[0-9a-f]{10}-`)
 )
 
-func rx(p string) *regexp2.Regexp { return regexp2.MustCompile(p, regexp2.None) }
+// redactTimeout bounds one regex pass over a report (logs of up to 8 MiB from players): a pattern that backtracks without end fails the pass,
+// and Redact then withholds the text instead of publishing it unredacted.
+var redactTimeout = 5 * time.Second
+
+func rx(p string) *regexp2.Regexp {
+	r := regexp2.MustCompile(p, regexp2.None)
+	r.MatchTimeout = redactTimeout
+	return r
+}
+
+// Withheld is what Redact returns when a pass did not finish: a public issue gets no unredacted text.
+const Withheld = "[log withheld: redaction did not finish]"
 
 const address = `(?:[A-Za-z0-9_.-]+\+)?0x[0-9a-fA-F]+`
 
@@ -128,20 +139,34 @@ var secretRules = []rule{
 	}},
 }
 
-func replaceAll(re *regexp2.Regexp, text string, f func(m *regexp2.Match, runes []rune) string) string {
-	runes := []rune(text)
-	out, err := re.ReplaceFunc(text, func(m regexp2.Match) string { return f(&m, runes) }, -1, -1)
+// replaceAll runs one rule over text; false when the pass did not finish (a regex error or its match timeout). The rune form of text, which only
+// the ip4 rule reads (match indexes count runes), is made once per pass and only when a rule asks for it.
+func replaceAll(re *regexp2.Regexp, text string, f func(m *regexp2.Match, runes []rune) string) (string, bool) {
+	var runes []rune
+	out, err := re.ReplaceFunc(text, func(m regexp2.Match) string {
+		if runes == nil {
+			runes = []rune(text)
+		}
+		return f(&m, runes)
+	}, -1, -1)
 	if err != nil {
-		return text
+		return "", false
 	}
-	return out
+	return out, true
 }
 
-// Redact blanks the secret patterns, and session tokens (fh2.*), for anything that goes into a public issue.
+// Redact blanks the secret patterns, and session tokens (fh2.*), for anything that goes into a public issue. A pass that does not finish withholds
+// the whole text (Withheld): it used to return the text as it was, secrets included.
 func Redact(text string) string {
-	text = replaceAll(tokRe, text, func(*regexp2.Match, []rune) string { return "<token>" })
+	text, ok := replaceAll(tokRe, text, func(*regexp2.Match, []rune) string { return "<token>" })
 	for _, r := range secretRules {
-		text = replaceAll(r.re, text, r.repl)
+		if !ok {
+			return Withheld
+		}
+		text, ok = replaceAll(r.re, text, r.repl)
+	}
+	if !ok {
+		return Withheld
 	}
 	return text
 }

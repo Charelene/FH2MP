@@ -25,5 +25,8 @@ static int dtc_car_missing(const dtc_game *g, void *value)
     if (!table) {
         return 0;
     }
-    return g->car(table, *(const unsigned *)((const char *)value + 0x28)) == NULL;
+    /* may_alias: the 32 bits are read out of a wider field (an int64's low half), which plain `unsigned *` makes undefined; gcc 15 -O2
+     * reorders that read ahead of the test's store */
+    typedef unsigned __attribute__((may_alias)) dtc_u32;
+    return g->car(table, *(const dtc_u32 *)((const char *)value + 0x28)) == NULL;
 }

@@ -281,7 +281,7 @@ unit_shim_checks() {   # the shim checks that need a C compiler and nothing else
 # the Wine checks of the shim lane (shim/tests/test_<name>.sh), run side by side
 wine_checks=(gamedb_files game_image game_memory title_scope xhr_config health_thread session_log torque_scale net_strings torque_load car_physics speed_pb
              restricted_tools lighting honk mods diag party_hud car_pool crash_guards quickchat offline_guards slot_put picker_pi event_stock race_wait
-             heap_census slice_watch_read heap_watch_read online_gate zipmanifest_files log net_watch_read carsel race_toast stall)
+             heap_census slice_watch_read heap_watch_read online_gate zipmanifest_files log net_watch_read carsel race_toast stall xhr_cap)
 
 shim_tests_listed() {   # a check nobody runs proves nothing: every shim/tests/test_*.sh must be in a lane of this file
     local f n missing=

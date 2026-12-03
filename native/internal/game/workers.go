@@ -261,6 +261,7 @@ func (h *Hub) HandleDatagram(data []byte, addr Addr) {
 		return
 	case len(data) >= 19 && string(data[11:19]) == eventoptsMagic:
 		h.sideDispatch(data, addr, jobEventopts)
+		return
 	case len(data) >= 19 && string(data[11:19]) == quickchatMagic:
 		h.sideDispatch(data, addr, jobQuickchat)
 		return

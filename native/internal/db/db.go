@@ -10,7 +10,9 @@ import (
 	"math"
 	"math/big"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,8 +54,10 @@ func envFloat(name string, def float64) float64 {
 	return def
 }
 
+var spaceRun = regexp.MustCompile(`\s+`)
+
 func sqlHead(sql string, n int) string {
-	s := strings.TrimSpace(regexp.MustCompile(`\s+`).ReplaceAllString(sql, " "))
+	s := strings.TrimSpace(spaceRun.ReplaceAllString(sql, " "))
 	if len(s) > n {
 		s = s[:n]
 	}
@@ -465,6 +469,10 @@ func (t *Tx) One(sql string, args ...any) (*Row, error) {
 func (d *DB) Do(fn func(*Tx) error) error {
 	ctx := context.Background()
 	asked := time.Now()
+	caller := "?" // which code held or waited for the lock, in the warnings below
+	if _, file, line, ok := runtime.Caller(1); ok {
+		caller = fmt.Sprintf("%s:%d", filepath.Base(file), line)
+	}
 	tx, err := d.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -477,7 +485,7 @@ func (d *DB) Do(fn func(*Tx) error) error {
 				if skipped > 0 {
 					extra = fmt.Sprintf(" (+%d like it since the last line)", skipped)
 				}
-				logger.Warn(fmt.Sprintf("a write transaction held the write lock for %.1f s (limit %g); every other writer waited%s", time.Since(got).Seconds(), SlowTxSeconds, extra))
+				logger.Warn(fmt.Sprintf("a write transaction (%s) held the write lock for %.1f s (limit %g); every other writer waited%s", caller, time.Since(got).Seconds(), SlowTxSeconds, extra))
 			}
 		}
 	}()
@@ -498,7 +506,7 @@ func (d *DB) Do(fn func(*Tx) error) error {
 			if skipped > 0 {
 				extra = fmt.Sprintf(" (+%d more since the last line)", skipped)
 			}
-			logger.Warn(fmt.Sprintf("waited %.1f s for the write lock, another write transaction held it%s", got.Sub(asked).Seconds(), extra))
+			logger.Warn(fmt.Sprintf("a write transaction (%s) waited %.1f s for the write lock, another one held it%s", caller, got.Sub(asked).Seconds(), extra))
 		}
 	}
 	if err := fn(&Tx{d: d, tx: tx}); err != nil {

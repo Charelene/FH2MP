@@ -13,7 +13,7 @@ type logoutHub struct{ control []string }
 func (h *logoutHub) Populations() (map[string][]string, bool) { return map[string][]string{}, true }
 func (h *logoutHub) Control(text string)                      { h.control = append(h.control, text) }
 func (h *logoutHub) Query(string) pyjson.Obj                  { return nil }
-func (h *logoutHub) Tools(string) string                      { return "" }
+func (h *logoutHub) ControlThenQuery(c, q string) pyjson.Obj  { h.Control(c); return h.Query(q) }
 
 // A launcher signs out after its game ended. A game that did not leave its lobby session (closed window, crash) stayed an active member there for
 // up to 30 minutes and filled the lobby for every game that read the session (prod 2026-11-09, xbl.CountSessionMembers): the logout takes the seat.

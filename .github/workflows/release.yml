@@ -61,8 +61,7 @@ jobs:
   # FH2MP.dll is built with mingw on Linux; the signing action runs on Windows, so the zip is unpacked, signed and packed again here.
   shim-sign:
     needs: shim
-    runs-on: windows-2022
-    env: { AZURE_CLIENT_ID: "${{ secrets.AZURE_CLIENT_ID }}" }
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -70,11 +69,10 @@ jobs:
       - name: unpack
         shell: pwsh
         run: Expand-Archive -Path (Get-Item in\*.zip).FullName -DestinationPath pkg
-      # Azure Artifact Signing, skipped while the secrets are not set. Secrets: AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET (an app
-      # registration with the "Artifact Signing Certificate Profile Signer" role); variables: AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT,
-      # AZURE_SIGNING_PROFILE.
+      # Azure Artifact Signing, required: without the secrets this job fails, and the next step fails unless the DLL carries a valid signature,
+      # so the release never ships an unsigned FH2MP.dll. Secrets: AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET (an app registration
+      # with the "Artifact Signing Certificate Profile Signer" role); variables: AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE.
       - name: sign FH2MP.dll
-        if: env.AZURE_CLIENT_ID != ''
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -87,6 +85,12 @@ jobs:
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+      - name: check the signature
+        shell: pwsh
+        run: |
+          $s = Get-AuthenticodeSignature pkg\fh2-mods\FH2MP.dll
+          $s | Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate
+          if ($s.Status -ne 'Valid') { throw "FH2MP.dll: signature is $($s.Status)" }
       - name: pack
         shell: pwsh
         run: |

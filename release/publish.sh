@@ -25,10 +25,10 @@ git rev-parse "$tag" >/dev/null 2>&1 && { echo "tag $tag already exists"; exit 1
 echo "== personal data scan"
 [ -z "$(git status --porcelain)" ] || { echo 'Commit the reviewed release files first. Nothing was staged or committed.'; exit 1; }
 release_head=$(git rev-parse HEAD)
-hits=$( (git grep -l -I -E "/home/$(whoami)|\.local/share/Steam/steamapps/compatdata/[0-9]" HEAD -- native shim proto release .github third_party 2>/dev/null || true) | wc -l)
+hits=$( (git grep -l -I -E "/home/$(whoami)|\.local/share/Steam/steamapps/compatdata/[0-9]" HEAD 2>/dev/null || true) | wc -l) # the whole tracked tree: what the release tag publishes
 if [ "$hits" != 0 ]; then
   echo "personal paths/names found in $hits file(s), fix first:"
-  git grep -l -I -E "/home/$(whoami)|\.local/share/Steam/steamapps/compatdata/[0-9]" HEAD -- native shim proto release .github third_party || true
+  git grep -l -I -E "/home/$(whoami)|\.local/share/Steam/steamapps/compatdata/[0-9]" HEAD || true
   exit 1
 fi
 echo "reviewed commit $release_head"

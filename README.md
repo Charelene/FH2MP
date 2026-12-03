@@ -1,6 +1,6 @@
 # FH2MP: Forza Horizon 2 online, back from the dead (sort of)
 
-> **v1.5.1.** It works and it is young: expect crashes, desyncs and rough edges.
+> **v1.5.2.** It works and it is young: expect crashes, desyncs and rough edges.
 > Known problems: [open issues](https://github.com/Charelene/FH2MP/issues) and the [help pages](https://forza.scuffed.af/help/). Changes per version: [Releases](https://github.com/Charelene/FH2MP/releases).
 
 [![Patreon](https://img.shields.io/badge/Patreon-Support%20FH2MP-FF424D?logo=patreon&logoColor=white)](https://www.patreon.com/fh2mp)
@@ -211,7 +211,7 @@ Third-party mods FH2MP uses (not part of FH2MP and not redistributed by it; Enco
 - **[Underglow](https://github.com/qiangqiang101/FH2-Underglow)** © qiangqiang101, MIT License.
 - **[PoliceLightbars](https://github.com/suderek22/FH2_Lightbars)** © suderek22, MIT License. The server runs its 0.2.2 DLL's SQL
   statements (copied into `native/internal/addons/lightbars.go`) on its car database.
-- **[QuickChat](https://github.com/Trinculo54/QuickChat)** by Trinculo54 (optional): 16 fixed phrases in FH2 ANNA's menu; FH2MP carries
+- **[QuickChat](https://github.com/Trinculo54/QuickChat)** © Trinculo54, GPL-3.0 (optional): 16 fixed phrases in FH2 ANNA's menu; FH2MP carries
   the phrase a player picks to the other players of the world and shows it over the sender's car (`native/internal/game/quickchat.go`).
 - **[LicencePlates](https://github.com/Philipp55112/fh2-licence-plate)** © Philipp55112. The shim calls the generator inside its 1.0.0
   plugin (`PlateLight.dll`) and reads its data files

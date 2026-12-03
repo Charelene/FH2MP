@@ -301,10 +301,8 @@ func (o *Ops) unflag(decimalXuid string) pyjson.Obj {
 	if o.C.Xbl.HubFlags() == nil {
 		panic(opsErr(503, "unavailable", "the game server did not answer").with("flags query got no answer"))
 	}
-	o.C.Xbl.HubUnflag(x)
-	time.Sleep(150 * time.Millisecond) // the control datagram and the query travel on separate sockets
 	still := false
-	if result := o.C.Xbl.HubFlags(); result != nil {
+	if result := o.C.Xbl.HubUnflag(x); result != nil { // the flags as the game server has them after the unflag
 		fv, _ := result.Get("flagged")
 		for _, f := range anyList(fv) {
 			fo, _ := f.(pyjson.Obj)
@@ -375,14 +373,14 @@ func (o *Ops) trust(x int64, on bool) pyjson.Obj {
 	if o.C.Xbl.HubTrusted() == nil {
 		panic(opsErr(503, "unavailable", "the game server did not answer").with("trusted query got no answer"))
 	}
+	var result pyjson.Obj // the trusted list as the game server has it after the change
 	if on {
-		o.C.Xbl.HubTrust(x)
+		result = o.C.Xbl.HubTrust(x)
 	} else {
-		o.C.Xbl.HubUntrust(x)
+		result = o.C.Xbl.HubUntrust(x)
 	}
-	time.Sleep(150 * time.Millisecond) // the control datagram and the query travel on separate sockets
 	listed := false
-	if result := o.C.Xbl.HubTrusted(); result != nil {
+	if result != nil {
 		tv, _ := result.Get("trusted")
 		for _, t := range anyList(tv) {
 			to, _ := t.(pyjson.Obj)

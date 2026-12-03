@@ -182,41 +182,7 @@ typedef struct {
     DWORD pos;
 } xhr_stream;
 
-/* The stream most recently read from on each thread. Embedded XSAPI copies a response into a Windows DataWriter and
- * reads it back as text; in this environment that round trip loses the body (docs/matchmaking.md), so
- * patch_xsapi_body() recovers the bytes from here. Entries are dropped when their stream is freed. */
-#define XHR_CAP_MAX 32
-static struct {
-    volatile LONG tid;
-    xhr_stream *s;
-} g_cap[XHR_CAP_MAX];
-
-static void cap_set(DWORD tid, xhr_stream *s)
-{
-    int i;
-    for (i = 0; i < XHR_CAP_MAX; i++) {
-        if ((DWORD)g_cap[i].tid == tid) {
-            g_cap[i].s = s;
-            return;
-        }
-    }
-    for (i = 0; i < XHR_CAP_MAX; i++) {
-        if (InterlockedCompareExchange(&g_cap[i].tid, (LONG)tid, 0) == 0) {
-            g_cap[i].s = s;
-            return;
-        }
-    }
-}
-
-static void cap_forget(xhr_stream *s)
-{
-    int i;
-    for (i = 0; i < XHR_CAP_MAX; i++) {
-        if (g_cap[i].s == s) {
-            g_cap[i].s = NULL;
-        }
-    }
-}
+#include "xhr_cap.inc"
 
 /* A COM object of ours was asked for an interface it does not have: the first few are named (the caller then did without it or failed). */
 static void xhr_qi_refused(const char *who, const GUID *iid)
@@ -272,8 +238,14 @@ static HRESULT STDMETHODCALLTYPE st_read(void *self, void *buf, ULONG cb, ULONG 
     xhr_stream *s = (xhr_stream *)self;
     ULONG n = s->len - s->pos;
 
-    if (s->pos == 0) {
-        cap_set(GetCurrentThreadId(), s);
+    if (s->pos == 0 && !cap_set(GetCurrentThreadId(), s)) {
+        LONG full = g_cap_full;
+        if (full <= 3 || full % 100 == 0) {
+            log_begin();
+            log_raw("xsbody: every response stream slot holds another thread's live stream, this thread's response is not kept (#");
+            log_dec((unsigned long)full);
+            log_raw(")\n");
+        }
     }
     if (n > cb) {
         n = cb;
@@ -1341,25 +1313,21 @@ static LONG (*g_xs_mkstr)(const WCHAR *, unsigned, void **);
 static void xs_response_store_stub(void *slot, void *resp)
 {
     DWORD tid = GetCurrentThreadId();
-    int i, found = 0;
 
     if (resp && g_xs_mkstr && *(void **)((unsigned char *)resp + 0x30) == NULL) {
-        for (i = 0; i < XHR_CAP_MAX; i++) {
-            xhr_stream *st = g_cap[i].s;
-            if ((DWORD)g_cap[i].tid == tid && st) {
-                unsigned char *p = st->data;
-                DWORD n = st->len;
-                found = 1;
-                if (n > XHR_MAX_RESPONSE + 65536) {
-                    static volatile LONG oversized;
-                    if (InterlockedIncrement(&oversized) <= 3) {
-                        log_begin();
-                        log_raw("xsbody: the response stream says ");
-                        log_dec((unsigned long)(n >> 20));
-                        log_raw(" MB, more than the shim ever stores: its body stays empty\n");
-                    }
-                    break;
+        xhr_stream *st = cap_take(tid); /* our own reference: another thread's release cannot free it while it is read here */
+        if (st) {
+            unsigned char *p = st->data;
+            DWORD n = st->len;
+            if (n > XHR_MAX_RESPONSE + 65536) {
+                static volatile LONG oversized;
+                if (InterlockedIncrement(&oversized) <= 3) {
+                    log_begin();
+                    log_raw("xsbody: the response stream says ");
+                    log_dec((unsigned long)(n >> 20));
+                    log_raw(" MB, more than the shim ever stores: its body stays empty\n");
                 }
+            } else {
                 if (n >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) {
                     p += 3;
                     n -= 3;
@@ -1378,10 +1346,9 @@ static void xs_response_store_stub(void *slot, void *resp)
                         }
                     }
                 }
-                break;
             }
-        }
-        if (!found) {
+            st_release(st);
+        } else {
             /* the body stays empty and the session is read as null: the matchmaker then waits for ever */
             static volatile LONG missed;
             LONG n = InterlockedIncrement(&missed);
