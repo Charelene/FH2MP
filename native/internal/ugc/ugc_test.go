@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -159,19 +160,38 @@ func TestDecodeReplace(t *testing.T) {
 	}
 }
 
-// blobs: Go's packed value is read by Python's lzma too; this is checked by tools/golden/check_ugc_pack.py on the file written here.
-func TestWritePackedForPython(t *testing.T) {
+// Packed values written to disk read back and unpack to the raw bytes. The files go to FH2MP_UGC_PACK_DIR when it is
+// set (so an outside tool can read them), else to a temporary directory; the test always runs.
+func TestPackedValuesRoundTripFromDisk(t *testing.T) {
 	dir := os.Getenv("FH2MP_UGC_PACK_DIR")
 	if dir == "" {
-		t.Skip("set FH2MP_UGC_PACK_DIR to write the packed values Python should read")
+		dir = t.TempDir()
 	}
 	for i, d := range [][]byte{[]byte("hello hello hello hello hello hello"), bytes.Repeat([]byte("abc"), 5000), make([]byte, 100000)} {
-		p := Pack(d)
-		if err := os.WriteFile(dir+"/"+string(rune('a'+i))+".packed", p, 0o644); err != nil {
+		base := filepath.Join(dir, string(rune('a'+i)))
+		if err := os.WriteFile(base+".packed", Pack(d), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(dir+"/"+string(rune('a'+i))+".raw", d, 0o644); err != nil {
+		if err := os.WriteFile(base+".raw", d, 0o644); err != nil {
 			t.Fatal(err)
+		}
+		packed, err := os.ReadFile(base + ".packed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(base + ".raw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(raw, d) {
+			t.Fatalf("case %d: the raw file read back differs from what was written", i)
+		}
+		got, err := Unpack(packed)
+		if err != nil {
+			t.Fatalf("case %d: Unpack of the packed file: %v", i, err)
+		}
+		if !bytes.Equal(got, raw) {
+			t.Fatalf("case %d: Unpack(packed) is %d bytes, want the %d raw bytes", i, len(got), len(raw))
 		}
 	}
 }
