@@ -132,6 +132,8 @@ func (c *CarDb) RouteInfo(trackID int64) (length, startFinish float64, ok bool, 
 		}
 		if r != nil {
 			hit = &[2]float64{r.FloatAt(0), r.FloatAt(1)}
+		} else if islandRoute, ok := islandRivalsRoutes[trackID]; ok {
+			hit = &islandRoute
 		}
 		c.mu.Lock()
 		c.route[trackID] = hit
