@@ -1,13 +1,14 @@
 name: ci
 
-# Every check on every push and pull request, so a release tag only ever builds a commit that already passed (release/publish.sh and the
-# ship step refuse a commit without a green run of this workflow). It runs release/ci.sh in the image from release/ci.Containerfile, the
-# same one `release/ci.sh --container` uses on a developer machine. (The Windows job ran the launcher's checks; the launcher left for
-# Encore in 1.5.0.)
+# Every check on the integration branches and once per ready pull request, so a release tag only ever builds a commit that already passed
+# (release/publish.sh refuses a commit without a green run of this workflow). It runs release/ci.sh in the image from release/ci.Containerfile,
+# the same one `release/ci.sh --container` uses on a developer machine. A draft pull request runs nothing: marking it ready runs the checks once,
+# and each push to it after that runs them again.
 on:
   push:
-    branches: [develop, main, "hotfix/**", "release/**"]       # hotfix/X.Y, release/X.Y.Z: the ship scripts tag only commits whose run passed
+    branches: [develop, main, "hotfix/**"]       # hotfix/X.Y: the ship scripts tag only commits whose run passed
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +20,7 @@ concurrency:
 
 jobs:
   linux:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
