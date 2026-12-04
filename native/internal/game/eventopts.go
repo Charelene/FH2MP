@@ -163,10 +163,12 @@ func (h *Hub) eventoptsHandle(data []byte, addr Addr, only *World) {
 		}
 	}
 	h.Sock.SendTo(signed(reply, key), addr)
-	if world.LastMan {
-		for _, t := range peer.lmPending(now) {
+	for _, t := range peer.lmPending(now) {
+		if world.LastMan || t.Kind == lmKindInfo {
 			h.Sock.SendTo(signed(eventoptsToastPacket(data, t), key), addr)
 		}
+	}
+	if world.LastMan {
 		if phase, flags, place, in, tenths := world.lmState(peer, now); phase != 0 {
 			h.Sock.SendTo(signed(eventoptsStatePacket(data, phase, flags, place, in, tenths), key), addr)
 		}

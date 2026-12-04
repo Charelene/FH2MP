@@ -564,6 +564,11 @@ func ServersBlock() pyjson.Obj { return ToJSON(serversBlock()).(pyjson.Obj) }
 // named after the session, and so does everyone who later writes itself into it (an invited friend). That holds wherever it was started
 // from: two players of one Car Meet who each chose Private Free Roam got the meet's world, together and uninvited (dev 2026-11-12 14:50).
 func (s *Server) AllocateServer(sessionPath string) bool {
+	return s.AllocateServerFor(sessionPath, "")
+}
+
+// AllocateServerFor attaches our game server to a session when caller xuid (if non-empty) owns or belongs to it.
+func (s *Server) AllocateServerFor(sessionPath, xuid string) bool {
 	key, ok := ParsePath(sessionPath)
 	if !ok {
 		return false
@@ -572,6 +577,11 @@ func (s *Server) AllocateServer(sessionPath string) bool {
 	rec := s.sessions[lowerKey(key)]
 	if rec == nil {
 		s.mu.Unlock()
+		return false
+	}
+	if xuid != "" && rec.Owner != xuid && !rec.Members.Has(xuid) {
+		s.mu.Unlock()
+		s.every(mpsdLog, "warn", "refuse/allocate", RefusalLogSeconds, fmt.Sprintf("GSMS allocate refused for %s/%.8s ", key[1], key[2])+kv(f("xuid", xuid), f("owner", nilIfEmpty(rec.Owner))))
 		return false
 	}
 	rec.Servers = serversBlock()
@@ -730,6 +740,14 @@ func (s *Server) putSession(path string, body []byte, xuid string) (int, pyjson.
 				st, _ := s.refuse(403, &key, xuid, "not a member of this session and not joining it", f("owner", nilIfEmpty(cur.Owner)), f("members", cur.Members.Len()))
 				return st, nil, nil
 			}
+			if !isMember && joining && cur.World != "" {
+				h := s.holds[xuid]
+				invited := h != nil && h.Private && strings.EqualFold(h.ID, cur.World) && float64(h.ExpiresAt) > s.Now()
+				if !invited {
+					st, _ := s.refuse(403, &key, xuid, "not invited to this private game", f("owner", nilIfEmpty(cur.Owner)))
+					return st, nil, nil
+				}
+			}
 			if !isMember && (req.Has("constants") || req.Has("properties") || req.Has("servers")) {
 				var parts []string
 				for _, p := range []string{"constants", "properties", "servers"} {
@@ -738,6 +756,28 @@ func (s *Server) putSession(path string, body []byte, xuid string) (int, pyjson.
 					}
 				}
 				st, _ := s.refuse(403, &key, xuid, "joins and rewrites the session in one request", f("parts", strings.Join(parts, ",")))
+				return st, nil, nil
+			}
+			// Server-owned public lobbies (cur.Owner == "") must never have session-level constants/properties/servers rewritten by members;
+			// player-owned sessions keep constants and servers owner-only while letting existing members update properties (op 32).
+			if cur.Owner == "" && (req.Has("constants") || req.Has("properties") || req.Has("servers")) {
+				var parts []string
+				for _, p := range []string{"constants", "properties", "servers"} {
+					if req.Has(p) {
+						parts = append(parts, p)
+					}
+				}
+				st, _ := s.refuse(403, &key, xuid, "cannot rewrite a server-owned lobby", f("parts", strings.Join(parts, ",")))
+				return st, nil, nil
+			}
+			if cur.Owner != "" && cur.Owner != xuid && (req.Has("constants") || req.Has("servers")) {
+				var parts []string
+				for _, p := range []string{"constants", "servers"} {
+					if req.Has(p) {
+						parts = append(parts, p)
+					}
+				}
+				st, _ := s.refuse(403, &key, xuid, "not the owner of this session", f("parts", strings.Join(parts, ",")), f("owner", cur.Owner))
 				return st, nil, nil
 			}
 		} else {

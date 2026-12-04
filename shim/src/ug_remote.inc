@@ -200,7 +200,7 @@ static void ugr_resolve(ULONG_PTR system, ULONGLONG now)
             !read_game_memory((void *)(t.rec.begin + (ULONG_PTR)beam * UGR_RECORD + UGR_REC_PRESET), &preset, 4) || preset >= t.npre) continue;
         InterlockedExchangePointer((void *volatile *)&g_ugr_trigger_mgr, (void *)manager);
         InterlockedExchange(&g_ugr_trigger, (LONG)(handle + 1));
-        if (handle < UGR_HANDLES && g_ugr_mgr[handle] == manager) {
+        if (handle < UGR_HANDLES && (ULONG_PTR)InterlockedCompareExchangePointer((void *volatile *)&g_ugr_mgr[handle], NULL, NULL) == manager) {
             g_ugr.tkey = g_ugr_key[handle]; g_ugr.tindex = g_ugr_index[handle]; g_ugr.tpreset = preset; g_ugr.tok = 1;
             if (g_ugr.want < UGR_PREBUILD && g_mods_share) g_ugr.want = UGR_PREBUILD;
         } else if (!g_ugr.tok && !(g_ugr.problems & 1)) {
@@ -448,7 +448,9 @@ static void *ugr_create(void *mgr, unsigned *handle, unsigned key, unsigned inde
     void *r = g_ugr_create_orig(mgr, handle, key, index);
     unsigned h = ~0u;
     if (handle && read_game_memory(handle, &h, 4) && h < UGR_HANDLES) {
-        g_ugr_key[h] = key; g_ugr_index[h] = index; g_ugr_mgr[h] = (ULONG_PTR)mgr;
+        InterlockedExchangePointer((void *volatile *)&g_ugr_mgr[h], NULL);
+        g_ugr_key[h] = key; g_ugr_index[h] = index;
+        InterlockedExchangePointer((void *volatile *)&g_ugr_mgr[h], mgr);
     }
     if (g_ugr_enabled && g_ugr.want > g_ugr.count && TryAcquireSRWLockExclusive(&g_ugr_lock)) {
         ugr_build(mgr);

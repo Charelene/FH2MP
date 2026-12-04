@@ -616,14 +616,14 @@ func (l *Launcher) route(r *Req, method, path string, h http.Header, body []byte
 	now := time.Now().Unix()
 	switch {
 	case p == "/v1/status" && method == "GET":
-		return 200, pyjson.Obj{{K: "env", V: a.Env}, {K: "online", V: c.OnlineCount()}, {K: "auth", V: a.Mode}, {K: "registration", V: a.Registration},
+		return 200, pyjson.Obj{{K: "env", V: a.Env}, {K: "online", V: c.OnlineCount()}, {K: "auth", V: a.Mode}, {K: "registration", V: a.RegistrationMode()},
 			{K: "server", V: serverVersion}, {K: "time", V: now}, {K: "maintenance", V: objAny(l.Config.Get(), "maintenance")}}, ok, nil
 	case p == "/v1/launcher/config" && method == "GET":
 		cf := l.Config.Get()
 		return 200, pyjson.Obj{{K: "env", V: a.Env}, {K: "motd", V: objAny(cf, "motd")}, {K: "links", V: objAny(cf, "links")}, {K: "minLauncher", V: objAny(cf, "minLauncher")},
 			{K: "minShim", V: objAny(cf, "minShim")}, {K: "heroImage", V: objAny(cf, "heroImage")}, {K: "news", V: objAny(cf, "news")},
 			{K: "latestAzimuth", V: objAny(cf, "latestAzimuth")}, {K: "supportedAzimuth", V: objAny(cf, "supportedAzimuth")}, {K: "maintenance", V: objAny(cf, "maintenance")},
-			{K: "online", V: c.OnlineCount()}, {K: "registration", V: a.Registration}, {K: "auth", V: a.Mode}, {K: "lsp", V: l.LspPub}, {K: "game", V: l.GamePub},
+			{K: "online", V: c.OnlineCount()}, {K: "registration", V: a.RegistrationMode()}, {K: "auth", V: a.Mode}, {K: "lsp", V: l.LspPub}, {K: "game", V: l.GamePub},
 			{K: "time", V: now}}, ok, nil
 	case p == "/v1/hotfix" && method == "GET":
 		return 200, l.Hotfix.Get(), ok, nil

@@ -214,6 +214,25 @@ type Event struct {
 	LastMan              *LastManState  // Last Man Standing: the end rule state (lastman.go); nil in every other event
 }
 
+// RandomServerCounter uses a fresh cryptographically random handshake counter per peer (replay_test sets it false for frozen traces).
+var RandomServerCounter = true
+
+// AsyncGamemode runs Sinks.Gamemode off the tick goroutine so slow LSP responses do not stall workers (replay_test sets it false for deterministic traces).
+var AsyncGamemode = true
+
+// PeerRelayHistoryCap bounds total stored object history entries per peer across all ObjKeys; half-open peers have a tighter cap.
+const (
+	PeerRelayHistoryCap     = 16000
+	HalfOpenRelayHistoryCap = 512
+)
+
+type gmCreateResult struct {
+	name     string
+	template string
+	err      error
+	joined   []*Peer
+}
+
 // Gm is the Car Meet game-mode invite state.
 type Gm struct {
 	Type    int
@@ -224,6 +243,7 @@ type Gm struct {
 	Session *[2]string
 	Reset   int64
 	Snap    int64
+	pending chan gmCreateResult
 }
 
 // RtCand is the Road Trip vote: 3 locations, 4 events each, a class per location, minimum players.
@@ -851,8 +871,13 @@ func (w *World) FlushPeer(peer *Peer) {
 			j++
 		}
 		if n := netv2.HeaderBits/8 + (size+7)/8; n > GameMaxDatagramBytes { // only a single message can get there (MaxPacketBytes is below it)
-			w.LogEvery([2]any{"oversize-datagram", peer.Addr}, 60, fmt.Sprintf("%d a datagram of %d bytes (%d message(s), the first of type %d and %d bits) goes to owner %d xuid %#x; the game disconnects on more than %d (reason 0x80600007, Connection::ReadPacketHeader game+0x17672b0); sent as it is",
+			w.LogEvery([2]any{"oversize-datagram", peer.Addr}, 60, fmt.Sprintf("%d a datagram of %d bytes (%d message(s), the first of type %d and %d bits) goes to owner %d xuid %#x; the game disconnects on more than %d (reason 0x80600007, Connection::ReadPacketHeader game+0x17672b0); dropped",
 				peer.Addr.Port, n, j-i, out[i].Type(), out[i].N, peer.Owner, peer.Xuid, GameMaxDatagramBytes), diag.Warn)
+			i = j
+			if i >= len(out) {
+				return
+			}
+			continue
 		}
 		pid := uint16(netv2.UnreliableID)
 		if reliableNow {

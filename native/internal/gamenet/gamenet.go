@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	neturl "net/url"
@@ -69,15 +70,28 @@ var (
 	maxUnproven  = 64
 )
 
-type pcgRand struct{ r *mrand.Rand }
+type pcgRand struct {
+	mu sync.Mutex
+	r  *mrand.Rand
+}
 
 func newRand() *pcgRand {
 	var seed [16]byte
 	rand.Read(seed[:])
-	return &pcgRand{mrand.New(mrand.NewPCG(binary.LittleEndian.Uint64(seed[:8]), binary.LittleEndian.Uint64(seed[8:])))}
+	return &pcgRand{r: mrand.New(mrand.NewPCG(binary.LittleEndian.Uint64(seed[:8]), binary.LittleEndian.Uint64(seed[8:])))}
 }
-func (p *pcgRand) Intn(n int) int   { return p.r.IntN(n) }
-func (p *pcgRand) Float64() float64 { return p.r.Float64() }
+func (p *pcgRand) Intn(n int) int {
+	p.mu.Lock()
+	v := p.r.IntN(n)
+	p.mu.Unlock()
+	return v
+}
+func (p *pcgRand) Float64() float64 {
+	p.mu.Lock()
+	v := p.r.Float64()
+	p.mu.Unlock()
+	return v
+}
 
 // mux sends a datagram into a tunnel's TCP connection or over the UDP socket.
 type mux struct {
@@ -99,19 +113,22 @@ func (m *mux) SendTo(data []byte, addr game.Addr) error {
 }
 
 type tconn struct {
-	c       net.Conn
-	addr    game.Addr
-	born    float64
-	lastRx  float64
-	out     chan []byte
-	done    chan struct{} // closed by tunnelClose; the writer goroutine leaves on it, so out is never closed under a sender
-	pending atomic.Int64
-	dead    atomic.Bool // set by tunnelClose on the hub goroutine, read by send on the workers
-	side    atomic.Bool // a signed side-channel request came over it (KeepSide): kept without a game connection of its own
-	why     string
-	rx      int
-	dropped atomic.Int64
+	c          net.Conn
+	addr       game.Addr
+	born       float64
+	lastRxBits atomic.Uint64
+	out        chan []byte
+	done       chan struct{} // closed by tunnelClose; the writer goroutine leaves on it, so out is never closed under a sender
+	pending    atomic.Int64
+	dead       atomic.Bool // set by tunnelClose on the hub goroutine, read by send on the workers
+	side       atomic.Bool // a signed side-channel request came over it (KeepSide): kept without a game connection of its own
+	why        string
+	rx         atomic.Int64
+	dropped    atomic.Int64
 }
+
+func (tc *tconn) lastRx() float64     { return math.Float64frombits(tc.lastRxBits.Load()) }
+func (tc *tconn) setLastRx(v float64) { tc.lastRxBits.Store(math.Float64bits(v)) }
 
 type tunnel struct {
 	mu    sync.RWMutex
@@ -417,7 +434,9 @@ func (s *Server) serveConn(tc *tconn) {
 				if fl > 0 {
 					s.events <- event{kind: 3, tc: tc, data: append([]byte(nil), buf[off+2:off+2+fl]...), addr: tc.addr}
 				} else {
-					s.events <- event{kind: 3, tc: tc, addr: tc.addr}
+					// Zero-length keepalive frame: update lastRx directly so empty-frame bursts cannot flood s.events.
+					tc.setLastRx(s.clk.Mono())
+					tc.rx.Add(2)
 				}
 				off += 2 + fl
 			}
@@ -467,10 +486,17 @@ func (s *Server) tunnelAccept(c net.Conn) {
 		c.Close()
 		return
 	}
+	candAddr := game.Addr{IP: ip, Port: ra.Port}
+	if s.opened(candAddr) && !s.tun.has(candAddr) {
+		s.hub.Idle.LogEvery([2]any{"tunnel-refuse", "udp-collision"}, 60.0, "TCP connection refused: address collides with an active UDP session", diag.Warn)
+		c.Close()
+		return
+	}
 	if tcp, ok := c.(*net.TCPConn); ok {
 		tcp.SetNoDelay(true)
 	}
-	tc := &tconn{c: c, addr: game.Addr{IP: ip, Port: ra.Port}, born: now, lastRx: now, out: make(chan []byte, 4096), done: make(chan struct{})}
+	tc := &tconn{c: c, addr: candAddr, born: now, out: make(chan []byte, 4096), done: make(chan struct{})}
+	tc.setLastRx(now)
 	s.tun.mu.Lock()
 	s.tun.conns[tc.addr] = tc
 	s.tun.mu.Unlock()
@@ -492,7 +518,7 @@ func (s *Server) tunnelClose(tc *tconn, why string) {
 	}
 	tc.dead.Store(true)
 	diag.Get("tunnel").Info(fmt.Sprintf("TCP connection closed: port=%d %s %s", tc.addr.Port, tc.why,
-		diag.KV(diag.KVP{K: "lived_s", V: int(s.clk.Mono() - tc.born)}, diag.KVP{K: "rx_bytes", V: tc.rx})))
+		diag.KV(diag.KVP{K: "lived_s", V: int(s.clk.Mono() - tc.born)}, diag.KVP{K: "rx_bytes", V: tc.rx.Load()})))
 	tc.c.Close()
 	close(tc.done) // not close(tc.out): a worker's send may be in flight, and a send on a closed channel would end the process
 	s.hub.Stop(func() { s.hub.TunnelClosed(tc.addr) })
@@ -509,9 +535,10 @@ func (s *Server) tunnelSweep(now float64) {
 	}
 	s.tun.mu.RUnlock()
 	for _, c := range all {
+		last := c.lastRx()
 		switch {
-		case now-c.lastRx > idleSeconds:
-			s.tunnelClose(c, fmt.Sprintf("silent for %.0f s (limit %g, the proxy sends a keep-alive every 15 s)", now-c.lastRx, idleSeconds))
+		case now-last > idleSeconds:
+			s.tunnelClose(c, fmt.Sprintf("silent for %.0f s (limit %g, the proxy sends a keep-alive every 15 s)", now-last, idleSeconds))
 		case now-c.born > helloSeconds && !s.opened(c.addr) && !c.side.Load():
 			s.tunnelClose(c, fmt.Sprintf("no game connection opened and no signed side-channel request within %g s (the first datagrams were rejected, or none came)", helloSeconds))
 		}
@@ -535,6 +562,10 @@ func (s *Server) Run() error {
 	handle := func(ev event) bool {
 		switch ev.kind {
 		case 0:
+			if s.tun != nil && s.tun.has(ev.addr) {
+				// Never route raw UDP datagrams into an active TCP tunnel session sharing the same (IP, Port).
+				return true
+			}
 			s.hub.HandleDatagram(ev.data, ev.addr)
 		case 1:
 			text, from := string(ev.data), &game.Addr{IP: ev.ctl.IP.String(), Port: ev.ctl.Port}
@@ -542,8 +573,8 @@ func (s *Server) Run() error {
 		case 2:
 			s.tunnelAccept(ev.conn)
 		case 3:
-			ev.tc.lastRx = s.clk.Mono()
-			ev.tc.rx += len(ev.data) + 2
+			ev.tc.setLastRx(s.clk.Mono())
+			ev.tc.rx.Add(int64(len(ev.data) + 2))
 			if len(ev.data) > 0 {
 				s.hub.HandleDatagram(ev.data, ev.addr)
 			}
@@ -569,7 +600,8 @@ func (s *Server) Run() error {
 			if !handle(ev) {
 				return s.shutdown()
 			}
-			for drained := false; !drained; {
+			drainStart := s.clk.Mono()
+			for drained, nEv := false, 1; !drained && nEv < 256 && s.clk.Mono()-drainStart < 0.005; nEv++ {
 				select {
 				case ev := <-s.events:
 					if !handle(ev) {

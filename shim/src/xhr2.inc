@@ -119,13 +119,13 @@ static int xhr_weq_nocase(const wchar_t *a, const wchar_t *b)
 }
 
 
-static int xhr_wh_init(void)
+static INIT_ONCE g_wh_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK xhr_wh_init_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
 {
     HMODULE ole;
+    (void)once; (void)param; (void)ctx;
 
-    if (g_wh.ready) {
-        return g_wh.ready > 0;
-    }
     g_wh.mod = LoadLibraryW(L"winhttp.dll");
     ole = LoadLibraryW(L"ole32.dll");
     if (g_wh.mod) {
@@ -169,6 +169,12 @@ static int xhr_wh_init(void)
         log_raw(g_wh.cotaskalloc ? "ok" : "missing");
         log_raw(")\n");
     }
+    return TRUE;
+}
+
+static int xhr_wh_init(void)
+{
+    InitOnceExecuteOnce(&g_wh_once, xhr_wh_init_once, NULL, NULL);
     return g_wh.ready > 0;
 }
 
@@ -468,9 +474,18 @@ static HRESULT STDMETHODCALLTYPE xhr_set_header(void *self, const wchar_t *name,
         }
         return E_INVALIDARG;
     }
-    x->hname[x->nhdr] = xhr_wdup(name);
-    x->hval[x->nhdr] = xhr_wdup(value ? value : L"");
-    x->nhdr++;
+    {
+        wchar_t *hn = xhr_wdup(name);
+        wchar_t *hv = xhr_wdup(value ? value : L"");
+        if (!hn || !hv) {
+            if (hn) HeapFree(GetProcessHeap(), 0, hn);
+            if (hv) HeapFree(GetProcessHeap(), 0, hv);
+            return E_OUTOFMEMORY;
+        }
+        x->hname[x->nhdr] = hn;
+        x->hval[x->nhdr] = hv;
+        x->nhdr++;
+    }
     return S_OK;
 }
 
@@ -896,11 +911,11 @@ static DWORD WINAPI xhr_thread(LPVOID param)
     }
     if (x->cb) {
         xhr_stream *s = xhr_stream_new(data, ndata);
-        data = NULL;
         if (!s) {
             hr = E_OUTOFMEMORY;
             goto fail;
         }
+        data = NULL;
         ((cb_headers_fn)x->cb->vtbl[4])(x->cb, x, status, status_text);
         ((cb_stream_fn)x->cb->vtbl[5])(x->cb, x, s);
         ((cb_stream_fn)x->cb->vtbl[6])(x->cb, x, s);

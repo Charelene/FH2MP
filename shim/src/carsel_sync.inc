@@ -434,9 +434,13 @@ static DWORD WINAPI carsel_worker(void *unused)
         for (drained = 0; drained < 32 && (n = receive(s, (char *)packet, sizeof packet, 0, NULL, NULL)) > 0; drained++) {
             if (carsel_response(packet, (unsigned)n, g_ticket_key, g_xuid, seq, received, epoch, &hold, &remaining)) {
                 int first;
+                ULONGLONG at;
+                AcquireSRWLockShared(&g_light_lock);
+                at = g_light.generation;
+                ReleaseSRWLockShared(&g_light_lock);
                 AcquireSRWLockExclusive(&g_cs_lock);
                 first = !g_cs.valid;
-                if (g_light.generation == generation) {
+                if (at == generation) {
                     g_cs.valid = 1; g_cs.hold = hold; g_cs.at = GetTickCount64(); g_cs.remaining = remaining;
                     received = light_u64(packet + 28);
                 }

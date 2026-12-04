@@ -271,8 +271,8 @@ func (w *World) TagCollision(peer *Peer, k1, k2 carKey, oldA, newA, oldB, newB i
 		return nil
 	}
 	a, b := car(k1), car(k2)
-	if a == nil || b == nil || a == b || !ev.has(a) || !ev.has(b) {
-		w.LogEvery([2]any{"tag-unknown", peer.Owner}, 10.0, fmt.Sprintf("tag: collision from %d names unknown cars %s %s", peer.Addr.Port, k1.repr(), k2.repr()), diag.Info)
+	if !ev.has(peer) || a == nil || b == nil || a == b || !ev.has(a) || !ev.has(b) || (peer != a && peer != b) {
+		w.LogEvery([2]any{"tag-unknown", peer.Owner}, 10.0, fmt.Sprintf("tag: collision from %d names unknown or uninvolved cars %s %s", peer.Addr.Port, k1.repr(), k2.repr()), diag.Info)
 		return
 	}
 	haveA, haveB := tag.bucket(a), tag.bucket(b)
@@ -284,7 +284,7 @@ func (w *World) TagCollision(peer *Peer, k1, k2 carKey, oldA, newA, oldB, newB i
 			peer.Owner, a.Owner, oldA, newA, b.Owner, oldB, newB, haveA, haveB), diag.Info)
 		return
 	}
-	if (oldA == TagBucketIt) == (oldB == TagBucketIt) || maxInt(newA, newB) > TagBucketIt {
+	if (oldA == TagBucketIt) == (oldB == TagBucketIt) || maxInt(newA, newB) > TagBucketIt || minInt(newA, newB) < 0 {
 		w.Logf("tag: ignored collision %d->%d / %d->%d", oldA, newA, oldB, newB)
 		return
 	}
@@ -297,6 +297,19 @@ func (w *World) TagCollision(peer *Peer, k1, k2 carKey, oldA, newA, oldB, newB i
 		if itAfter == TagBucketIt {
 			tag.Mode = TagModes[RaceModeInfection]
 			w.Log("tag: the It car stayed It: this is Infection, not King")
+		}
+	}
+	if tag.Mode != nil {
+		if tag.Mode.Name == "King" {
+			if !((oldA == TagBucketIt && newA != TagBucketIt && newB == TagBucketIt) || (oldB == TagBucketIt && newB != TagBucketIt && newA == TagBucketIt)) {
+				w.Logf("tag: ignored non-King collision %d->%d / %d->%d", oldA, newA, oldB, newB)
+				return
+			}
+		} else if tag.Mode.Name == "Infection" {
+			if newA != TagBucketIt || newB != TagBucketIt {
+				w.Logf("tag: ignored non-Infection collision %d->%d / %d->%d", oldA, newA, oldB, newB)
+				return
+			}
 		}
 	}
 	w.TagAccount(tag, w.Mono())

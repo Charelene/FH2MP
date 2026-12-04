@@ -1049,7 +1049,13 @@ func (c *Reports) index(slug string) pyjson.Obj {
 
 // Publish comments on the open issue for this crash, or opens one. It never fails loudly: a failure is logged and the report stays on disk.
 // Returns the issue number (0 = none).
-func (c *Reports) Publish(rid string, r *Report, line string) int64 {
+func (c *Reports) Publish(rid string, r *Report, line string) (issueNumber int64) {
+	defer func() {
+		if p := recover(); p != nil {
+			c.Log(fmt.Sprintf("  crash report %s: publish panicked: %v", rid, p))
+			issueNumber = 0
+		}
+	}()
 	key, title := IssueKey(r, line)
 	slug := GameSlug(r.field("game"))
 	gh := c.repo(slug)

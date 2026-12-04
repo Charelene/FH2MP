@@ -615,9 +615,13 @@ static DWORD WINAPI honk_worker(void *unused)
             int version=honk_response(packet,(unsigned)n,g_ticket_key,g_xuid,seq,received,epoch,records,&count);
             if(version) {
                 unsigned k; int first=!received;
+                ULONGLONG at;
                 if(version==2 && !v2) {v2=1; log_begin();log_raw("honk: the server answers v2 horn polls, sending v2 again (every HonkHonk sound is shared)\n");}
+                AcquireSRWLockShared(&g_light_lock);
+                at=g_light.generation;
+                ReleaseSRWLockShared(&g_light_lock);
                 AcquireSRWLockExclusive(&g_honk_lock);
-                if(g_light.generation==generation) {
+                if(at==generation) {
                     for(k=0;k<count;k++) g_honk.records[k]=records[k];
                     g_honk.count=count; g_honk.response_at=GetTickCount64();
                     received=light_u64(packet+28);

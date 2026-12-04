@@ -219,16 +219,32 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc > 2 && !strcmp(argv[1], "--plates-real")) {
-        /* LicencePlates 1.0.0's own files (argv[2]: its unpacked LicencePlates folder): the hiding table, one plate model's material names and
-         * hiding, the two player materials' texture names */
+        /* LicencePlates' own files (1.0.0, 1.0.1 or 1.0.2; argv[2]: its unpacked LicencePlates folder): its PlateLight.dll is a build of
+         * g_pl_builds with the plate generator where that build has it, the hiding table, one plate model's material names and hiding, the
+         * two player materials' texture names */
         wchar_t dir[MAX_PATH], path[MAX_PATH + 200];
         DWORD len = 0;
         unsigned char *d;
         long long at;
         int names = 0, moved = 0, k;
         unsigned char *before;
+        const pl_build *b;
+        const IMAGE_NT_HEADERS64 *nt;
+        const IMAGE_SECTION_HEADER *sec;
+        unsigned s, off = 0;
         MultiByteToWideChar(CP_UTF8, 0, argv[2], -1, dir, MAX_PATH);
         lstrcpyW(g_pl_plugins, dir); lstrcatW(g_pl_plugins, L"\\plugins");
+        lstrcpyW(path, g_pl_plugins); lstrcatW(path, L"\\PlateLight.dll");
+        assert((b = pl_dll_build(path)) != NULL);
+        assert((d = pl_read_file(path, &len)) != NULL);
+        nt = (const IMAGE_NT_HEADERS64 *)(d + ((const IMAGE_DOS_HEADER *)d)->e_lfanew);
+        sec = IMAGE_FIRST_SECTION(nt);
+        for (s = 0; s < nt->FileHeader.NumberOfSections; s++)
+            if (b->gen_rva >= sec[s].VirtualAddress && b->gen_rva < sec[s].VirtualAddress + sec[s].Misc.VirtualSize)
+                off = b->gen_rva - sec[s].VirtualAddress + sec[s].PointerToRawData;
+        assert(off && off + sizeof g_pl_gen_code <= len && !memcmp(d + off, g_pl_gen_code, sizeof g_pl_gen_code));
+        printf("PlateLight.dll: LicencePlates %s, plate generator at +0x%x\n", b->version, b->gen_rva);
+        HeapFree(GetProcessHeap(), 0, d);
         pl_load_hide();
         printf("PlateHide.csv: %u models\n", g_pl_nhide);
         assert(g_pl_nhide > 300);
@@ -429,6 +445,24 @@ int main(int argc, char **argv)
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_sp.swatchbin", &f) == PL_NONE);       /* the plugin's own */
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_09.swatchbin", &f) == PL_NONE);       /* no such text */
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2.swatchbin", &f) == PL_NONE);
+        /* bounds safety: oversized paths (> MAX_PATH + 80) and truncated \scene\exterior\ paths must return PL_NONE without overflowing */
+        {
+            wchar_t long_path[MAX_PATH + 160];
+            unsigned p;
+            for (p = 0; p < MAX_PATH + 90; p++) long_path[p] = L'a';
+            long_path[0] = L'C'; long_path[1] = L':'; long_path[2] = L'\\';
+            lstrcpyW(long_path + MAX_PATH + 90, L"\\scene\\exterior\\0ab\\hzn_bumperr_a.modelbin");
+            assert(pl_classify(long_path, &f) == PL_NONE);
+            assert(pl_classify(L"C:\\scene\\exterior\\", &f) == PL_NONE);
+            assert(pl_classify(L"C:\\scene\\exterior\\0", &f) == PL_NONE);
+            assert(pl_classify(L"C:\\scene\\exterior\\0a", &f) == PL_NONE);
+            assert(pl_classify(L"C:\\scene\\exterior\\0ab", &f) == PL_NONE);
+            {
+                const char raw[3] = {'1', '2', '3'}; /* no trailing NUL */
+                const char *cur = raw;
+                assert(pl_num(&cur, raw + 3) == 123 && cur == raw + 3);
+            }
+        }
         g_pl_remote = 0;
         assert(pl_classify(L"C:\\g\\media\\cars\\_library\\textures\\hzn\\hzn_plate_atlas2_00.swatchbin", &f) == PL_NONE);       /* off: nothing is ours */
         assert(pl_classify(WC L"\\cars\\for_rangert6_14\\scene\\exterior\\hzp\\hzn_glassrf_a.modelbin", &f) == PL_RELOCATE);  /* the plugin's still are */

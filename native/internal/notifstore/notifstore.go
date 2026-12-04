@@ -188,7 +188,6 @@ func (s *Store) Claim(xuid, nid int64) (bool, error) {
 
 func (s *Store) receipt(xuid, nid int64, column string) (int64, error) {
 	now := float64(time.Now().UnixNano()) / 1e9
-	s.generation.Add(1)
 	var n int64
 	err := s.DB.Do(func(t *db.Tx) error {
 		r, err := t.One("SELECT 1 FROM notifications WHERE id=? AND (xuid=0 OR xuid=?)", nid, xuid)
@@ -204,6 +203,9 @@ func (s *Store) receipt(xuid, nid int64, column string) (int64, error) {
 		n = res.RowsAffected
 		return err
 	})
+	if err == nil && n > 0 {
+		s.generation.Add(1)
+	}
 	return n, err
 }
 
@@ -247,8 +249,7 @@ func (s *Store) Get(nid int64) (*Notification, error) {
 
 // SetCarID sets the car of a notification.
 func (s *Store) SetCarID(nid int64, carID *int64) error {
-	s.generation.Add(1)
-	return s.DB.Do(func(t *db.Tx) error {
+	err := s.DB.Do(func(t *db.Tx) error {
 		var c any
 		if carID != nil {
 			c = *carID
@@ -256,29 +257,37 @@ func (s *Store) SetCarID(nid int64, carID *int64) error {
 		_, err := t.Exec("UPDATE notifications SET car_id=? WHERE id=?", c, nid)
 		return err
 	})
+	if err == nil {
+		s.generation.Add(1)
+	}
+	return err
 }
 
 // Delete removes a notification.
 func (s *Store) Delete(nid int64) (bool, error) {
-	s.generation.Add(1)
 	var n int64
 	err := s.DB.Do(func(t *db.Tx) error {
 		r, err := t.Exec("DELETE FROM notifications WHERE id=?", nid)
 		n = r.RowsAffected
 		return err
 	})
+	if err == nil && n > 0 {
+		s.generation.Add(1)
+	}
 	return n > 0, err
 }
 
 // DeleteAll removes every notification.
 func (s *Store) DeleteAll() (int64, error) {
-	s.generation.Add(1)
 	var n int64
 	err := s.DB.Do(func(t *db.Tx) error {
 		r, err := t.Exec("DELETE FROM notifications")
 		n = r.RowsAffected
 		return err
 	})
+	if err == nil && n > 0 {
+		s.generation.Add(1)
+	}
 	return n, err
 }
 

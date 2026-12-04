@@ -248,3 +248,33 @@ func TestTheGameImageIsFoundFromItsHeader(t *testing.T) {
 		t.Fatal("the image ends at SizeOfImage")
 	}
 }
+
+func TestOverflowNearMaxUint64(t *testing.T) {
+	b := reader(make([]byte, 32))
+	if _, ok := b.u32(0xFFFFFFFFFFFFFFFC); ok {
+		t.Fatal("u32 wrapped near MaxUint64")
+	}
+	if _, ok := b.u32(0xFFFFFFFFFFFFFFFD); ok {
+		t.Fatal("u32 wrapped at MaxUint64-2")
+	}
+	if _, ok := b.u64(0xFFFFFFFFFFFFFFF8); ok {
+		t.Fatal("u64 wrapped near MaxUint64")
+	}
+	if _, ok := b.u64(0xFFFFFFFFFFFFFFFF); ok {
+		t.Fatal("u64 wrapped at MaxUint64")
+	}
+
+	ctx := make([]byte, 0x120)
+	// rsp is index 4 in regNames (0x78 + 8*4 = 0x98).
+	binary.LittleEndian.PutUint64(ctx[0x98:], 0xFFFFFFFFFFFFFFF8)
+	d := &Dump{
+		Ranges:    []Range{{Start: 0, Data: make([]byte, 16)}},
+		Exception: &Exception{Context: ctx},
+	}
+	if _, ok := d.Qword(0xFFFFFFFFFFFFFFF8); ok {
+		t.Fatal("Qword wrapped near MaxUint64")
+	}
+	if got := d.StackModules(8, 64); len(got) != 0 {
+		t.Fatalf("StackModules near MaxUint64 returned %v", got)
+	}
+}

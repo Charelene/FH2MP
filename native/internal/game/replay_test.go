@@ -164,6 +164,9 @@ func runTraceN(t *testing.T, name string, seed uint64, workers int) {
 	prevFlow := EventFlowV2
 	EventFlowV2 = false
 	t.Cleanup(func() { EventFlowV2 = prevFlow })
+	prevRandCounter, prevAsyncGM := RandomServerCounter, AsyncGamemode
+	RandomServerCounter, AsyncGamemode = false, false
+	t.Cleanup(func() { RandomServerCounter, AsyncGamemode = prevRandCounter, prevAsyncGM })
 	hub, err := NewHub(HubConfig{Roadtrip: tr.Roadtrip, CtlSend: func(d []byte, _ Addr) { lastCtl = string(d) }, Port: 0, Clock: clk, Rng: pyrand.New(seed), Sock: sock, Out: NewLogOut(logSink), Catalog: cat,
 		Sinks: &Sinks{Gamemode: func(int, []uint64) (string, string, error) { return "session-1", "template-1", nil }}})
 	if err != nil {

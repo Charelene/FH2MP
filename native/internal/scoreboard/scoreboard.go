@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"fh2mp/internal/cardb"
@@ -150,6 +151,7 @@ type Store struct {
 	Cars        []cardb.PoolCar // by PI
 	GhostPolicy string
 	KnownCars   func() map[int64]bool // the car ids of the game catalog (nil = no catalog: no car check); car boards refuse other cars
+	fakeOnce    sync.Once
 	fakeNames   map[int64]string
 }
 
@@ -888,12 +890,12 @@ func (s *Store) FakeName(xuid int64) string {
 	if xuid == TargetXuid {
 		return TargetTag
 	}
-	if s.fakeNames == nil {
+	s.fakeOnce.Do(func() {
 		s.fakeNames = map[int64]string{}
 		for _, n := range s.Names {
 			s.fakeNames[FakeXuid(n)] = trunc(n, 15)
 		}
-	}
+	})
 	return s.fakeNames[xuid]
 }
 

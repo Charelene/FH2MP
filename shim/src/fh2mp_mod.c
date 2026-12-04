@@ -3911,7 +3911,7 @@ static DWORD WINAPI option_monitor(LPVOID unused)
     int patched = 0;
     int patched_rt = 0;
     int tick;
-    unsigned char last[FH2_OPT_IP_SLOT_SIZE + 4];
+    unsigned char last[FH2_OPT_IP_SLOT_SIZE + 3];
     int first = 1;
     int weather_dump;
     WCHAR wd_env[4];
@@ -4056,7 +4056,7 @@ static DWORD WINAPI option_monitor(LPVOID unused)
                 }
             }
         }
-        unsigned char cur[FH2_OPT_IP_SLOT_SIZE + 4];
+        unsigned char cur[FH2_OPT_IP_SLOT_SIZE + 3];
         unsigned i;
         int changed = 0;
 

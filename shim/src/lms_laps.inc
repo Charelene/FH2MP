@@ -244,7 +244,7 @@ static void lml_freeze(void)
     if (!g_lml_img || !read_game_memory(g_lml_img + LML_SERVICE_PROVIDER_RVA, &provider, sizeof provider) || !provider) {
         return;
     }
-    player = ((void *(*)(void *))(g_lml_img + LML_GET_LOCAL_PLAYER_RVA))(provider);
+    player = ((void *(*)(void *, int))(g_lml_img + LML_GET_LOCAL_PLAYER_RVA))(provider, 0);
     if (!player) {
         return;
     }
@@ -253,16 +253,24 @@ static void lml_freeze(void)
         return;
     }
     if (read_game_memory((unsigned char *)car + LML_DYNAMICS_OFF, &dynamics, sizeof dynamics) && dynamics) {
-        void **vtable = *(void ***)dynamics;
-        ((void (*)(void *, float *))vtable[LML_SET_VELOCITY_SLOT / 8])(dynamics, zero);
-        if (InterlockedIncrement(&g_lml_frozen_told) == 1) {
-            log_begin();
-            log_raw("lms-laps: this racer is out: its car is held still\n");
+        void **vtable = NULL;
+        void *fn = NULL;
+        if (read_game_memory(dynamics, &vtable, sizeof vtable) && vtable &&
+            read_game_memory((unsigned char *)vtable + LML_SET_VELOCITY_SLOT, &fn, sizeof fn) && fn) {
+            ((void (*)(void *, float *))fn)(dynamics, zero);
+            if (InterlockedIncrement(&g_lml_frozen_told) == 1) {
+                log_begin();
+                log_raw("lms-laps: this racer is out: its car is held still\n");
+            }
         }
     }
     {
-        void **vtable = *(void ***)car;
-        ((void (*)(void *))vtable[LML_RELEASE_SLOT / 8])(car);
+        void **vtable = NULL;
+        void *fn = NULL;
+        if (read_game_memory(car, &vtable, sizeof vtable) && vtable &&
+            read_game_memory((unsigned char *)vtable + LML_RELEASE_SLOT, &fn, sizeof fn) && fn) {
+            ((void (*)(void *))fn)(car);
+        }
     }
 }
 

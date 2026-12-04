@@ -78,8 +78,8 @@ it needs an update before it can play.
 
 FH2MP 1.6.0 is made for Azimuth 1.0.4, FH2 Extra Options 0.6.1, FH2 Mod Platform 2.9.1, HonkHonk 1.0.0 and FH2 ANNA 1.2.5; Achievements
 1.0.2, NitroSystem 2.0.1, Underglow 1.1.1 and PoliceLightbars 0.2.2 are optional. Encore installs that combination from FH2MP's server
-(the authors' releases are the fallback) and checks every file against its pinned hash. LicencePlates 1.0.0 works online when a player installs it
-themselves; Encore does not install it.
+(the authors' releases are the fallback) and checks every file against its pinned hash. LicencePlates 1.0.0, 1.0.1 and 1.0.2 work online when a
+player installs them; Encore does not install LicencePlates.
 
 **Linux.** Azimuth runs under Wine/Proton. The game has to start with `WINEDLLOVERRIDES="winmm,dwrite,d3dcompiler_47=n,b"`, so Wine loads
 FH2 Extra Options (`winmm.dll`) and the FH2 Mod Platform (`DWrite.dll` and `d3dcompiler_47.dll`) instead of its own DLLs (see the
@@ -213,8 +213,8 @@ Third-party mods FH2MP uses (not part of FH2MP and not redistributed by it; Enco
 - **[PoliceLightbars](https://github.com/suderek22/FH2_Lightbars)** © suderek22, MIT License. The server runs its 0.2.2 DLL's SQL
   statements (copied into `native/internal/addons/lightbars.go`) on its car database.
 - **[QuickChat](https://github.com/Trinculo54/QuickChat)** © Trinculo54, GPL-3.0.
-- **[LicencePlates](https://github.com/Philipp55112/fh2-licence-plate)** © Philipp55112. The shim calls the generator inside its 1.0.0
-  plugin (`PlateLight.dll`) and reads its data files
+- **[LicencePlates](https://github.com/Philipp55112/fh2-licence-plate)** © Philipp55112. The shim calls the generator inside its 1.0.0, 1.0.1
+  or 1.0.2 plugin (`PlateLight.dll`) and reads its data files
   (`PlateLight.ini`, `PlateHide.csv`, `PlateEditor_*.bin`, its plate models and materials); none of its code is copied into FH2MP.
 
 Libraries the server and the release tool (`native/`) are built with (Go modules, compiled in; `native/go.mod` has the versions):

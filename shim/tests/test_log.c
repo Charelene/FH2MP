@@ -64,6 +64,17 @@ int main(int argc, char **argv)
         CHECK(second_thread_logs());
         CHECK(g_log_lock == 0 && g_log_owner == 0 && g_log_taken_from == 0);
     }
+    /* after another thread takes over g_log_owner, the stale owner calling log_unlock must not release g_log_lock */
+    {
+        g_log_lock = 1;
+        g_log_owner = GetCurrentThreadId() ^ 0x12345u;
+        g_log_depth = 1;
+        log_unlock();
+        CHECK(g_log_lock == 1 && g_log_owner == (GetCurrentThreadId() ^ 0x12345u));
+        g_log_owner = 0;
+        g_log_lock = 0;
+        g_log_depth = 0;
+    }
     /* with a log file the lines are written: words of the keep-list pass the release filter, the rest is dropped */
     {
         wchar_t path[MAX_PATH];

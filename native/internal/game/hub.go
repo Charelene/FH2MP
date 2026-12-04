@@ -1059,7 +1059,9 @@ func (h *Hub) Handle(data []byte, addr Addr) {
 			h.refusedOpen(player, addr, h.Clk.Mono(), fmt.Sprintf("this address already holds a connection of %#x", held.Xuid))
 			return
 		}
-		h.replaceConnections(player, addr)
+		if h.UDPAuth == "off" || h.hasValidTicket(player, addr, h.Clk.Mono()) {
+			h.replaceConnections(player, addr)
+		}
 		if held == nil && !h.pendingRoom(addr) {
 			h.refusedOpen(player, addr, h.Clk.Mono(), fmt.Sprintf("too many half-open connections (limit %d in total, %d per address)", MaxPendingPeers, MaxPendingPerIP))
 			return
@@ -1140,6 +1142,11 @@ func (h *Hub) pendingRoom(addr Addr) bool {
 }
 
 // OpenAllowed is the identity check of an OpenConnection.
+func (h *Hub) hasValidTicket(playerID uint64, addr Addr, now float64) bool {
+	held, has := h.Bound[addr]
+	return has && held.until > now && held.xuid == playerID
+}
+
 func (h *Hub) OpenAllowed(playerID uint64, addr Addr) bool {
 	now := h.Clk.Mono()
 	if h.isRevoked(playerID) {

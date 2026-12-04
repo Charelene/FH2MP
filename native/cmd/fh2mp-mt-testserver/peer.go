@@ -226,7 +226,7 @@ func (p *peer) message(m tl.EncryptedMessage) {
 		peerLog.Warn("chat.e2e_refused " + diag.KV(diag.KVP{K: "chat", V: id}, diag.KVP{K: "reason", V: "no open chat with this id"}))
 		return
 	}
-	evs, replies, err := pc.chat.Receive(m.Bytes)
+	evs, replies, err := pc.chat.ReceiveEnvelope(m.RandomID, m.Commitment, m.Bytes)
 	if errors.Is(err, e2e.ErrBroken) {
 		p.drop(id, "the peer's sequence numbers broke the chat")
 		return

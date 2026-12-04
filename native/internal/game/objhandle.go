@@ -143,6 +143,15 @@ func (w *World) handleObject(peer *Peer, r rd, br *bits.Reader, mtype int, data 
 			return handleContinue
 		}
 	} else if isRelayRouter(router) && a == 0 && b == 0 && !suppress && peer.KickReason == nil {
+		// Relay header bits: 7 (mtype) + 4 (router) + 2 (flags) + idBits + 8 (owner) + typeBits (if create) + 8 (seq) + 14 (size) + size.
+		relayBits := 7 + 4 + 2 + idBits + 8 + 8 + 14 + size
+		if mtype == netv2.MsgObjectCreate {
+			relayBits += typeBits
+		}
+		if netv2.HeaderBits/8+(relayBits+7)/8 > GameMaxDatagramBytes {
+			w.Malformed(peer, fmt.Sprintf("oversize object router=%d id=%d bits=%d", router, oid, size))
+			return handleBreak
+		}
 		w.rememberAndRelay(peer, mtype, router, oid, tid, seq, size, payload, real)
 	}
 	if router == 3 && mtype == netv2.MsgObjectUpdate && size != 0 {

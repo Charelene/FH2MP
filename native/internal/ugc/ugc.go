@@ -557,7 +557,8 @@ func (s *Store) blobWriteChunk(blobID, offset int64, data []byte, owner int64, f
 			got, found = received, true // a repeated last chunk: the stored blob is already converted
 			return nil
 		}
-		if offset+int64(len(data)) > min(total, MaxBlobSize) {
+		capLimit := min(total, MaxBlobSize)
+		if offset < 0 || capLimit < 0 || offset > capLimit || int64(len(data)) > capLimit-offset {
 			return limitf("upload chunk beyond the declared size (blob %d: offset %d + %d bytes, declared %d)", blobID, offset, len(data), total)
 		}
 		raw := r.Bytes("data")
@@ -634,11 +635,14 @@ func (s *Store) BlobRead(blobID, offset, size int64) (*BlobChunk, error) {
 	}
 	a := min(max(offset, 0), int64(len(data)))
 	z := int64(len(data))
-	if size != 0 {
-		z = min(a+size, z)
+	if size < 0 {
+		size = 0
+	}
+	if size > 0 && size < z-a {
+		z = a + size
 	}
 	chunk := data[a:z]
-	return &BlobChunk{chunk, offset+int64(len(chunk)) >= int64(len(data)), len(data)}, nil
+	return &BlobChunk{chunk, a+int64(len(chunk)) >= int64(len(data)), len(data)}, nil
 }
 
 // ContentBlob is the blob behind a Content.Upload/DownloadContent id: a photo's (or replay's) storefront file id names its blob; any other id is a

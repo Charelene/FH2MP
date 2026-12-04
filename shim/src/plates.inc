@@ -1,5 +1,5 @@
-/* Licence plates online, for LicencePlates 1.0.0 by Philipp55112 (github.com/Philipp55112/fh2-licence-plate). Its files are never changed or
- * copied; the shim reads them and calls the mod's own plate generator.
+/* Licence plates online, for LicencePlates 1.0.0, 1.0.1 and 1.0.2 by Philipp55112 (github.com/Philipp55112/fh2-licence-plate; g_pl_builds).
+ * Its files are never changed or copied; the shim reads them and calls the mod's own plate generator.
  *
  * - This player's plate ([Plate] Text/Sticker/Hidden in PlateLight.ini) goes to the others in mod state v3 (mods_wire.h).
  * - Another player's car (type 3 at ForzaCar+0x4d08) gets its own plate, the way the mod gives the local car one: its scene's "\hzn\"
@@ -7,7 +7,6 @@
  *   taken off, PlateHide.csv). Owner unknown, no mod there, or generation failed: HORIZON plate. A new plate is written over the old textures in memory (a plate taken off or put back shows on the next car).
  * FH2MP_NO_PLATES=1 turns other players' plates off. [C: the mod's source v1.0.0; G: not yet seen in a running game] */
 
-#define PL_GEN_RVA 0x251f0u             /* PlateLight.dll 1.0.0: bool pled_generate(const std::string &data, const std::string &text, const std::string out[3], std::string &err) */
 #define PL_RSM_RVA 0x11adee0u           /* the game's ReadSceneModel (record, reader, context): one model of a car scene */
 #define PL_RS_RVA 0x11aecb0u            /* the game's ReadScene (scene, reader, context): the car scene that reads them */
 #define PL_CAR_PLAYER 0x4d00u           /* ForzaCar: its CPlayer */
@@ -27,7 +26,19 @@
 static const unsigned char g_pl_gen_code[19] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xec, 0x38, 0x0d, 0x00, 0x00};
 static const unsigned char g_pl_rsm_code[15] = {0x40, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8b, 0xec};
 static const unsigned char g_pl_rs_code[11] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x50, 0x10, 0x48, 0x89, 0x48, 0x08};
-static const char g_pl_dll_sha[] = "d7083b2b4c0b93bffec8f664506f78b6d95bfa8055976db2639a3bf42c391086";
+/* The PlateLight.dll builds the shim works with: the version, the file's SHA-256 and the RVA of its plate generator, bool pled_generate(const
+ * std::string &data, const std::string &text, const std::string out[3], std::string &err) (plate_editor.cpp). The generator is the same code
+ * in all three, only moved, and they read the same PlateLight.ini [Plate], PlateHide.csv v3 and PlateEditor_eu/us.bin [C: llvm-objdump of the
+ * PlateLight.dll of each release zip (LicencePlates_1.0.0.zip sha256 06838b99.., 1.0.1 0b84ceb5.., 1.0.2 3ef9efa1..), compared without the
+ * relocated addresses; the zips' plugins folders]. */
+typedef struct { const char *version, *sha256; unsigned gen_rva; } pl_build;
+static const pl_build g_pl_builds[] = {
+    {"1.0.0", "d7083b2b4c0b93bffec8f664506f78b6d95bfa8055976db2639a3bf42c391086", 0x251f0u},
+    {"1.0.1", "d2a6564767a84f3d0140077007e133460e97b05d2e5f28eab3f7cb5ab8980269", 0x26490u},
+    {"1.0.2", "cb3f4387ff6acfd19dc4428c0fa36ba08be90722dbbfd6332a0bd970a7aea7a2", 0x28490u},
+};
+static const pl_build *g_pl_build;      /* the build that is loaded, NULL until one is found */
+static char g_pl_dll_hex[65];           /* the loaded PlateLight.dll's SHA-256, for the log when it is none of them */
 static const char g_pl_b36[] = "0123456789abcdefghijklmnopqrstuvwxyz";
 /* the mod's player textures, EU then US, each atlas, normal, gloss (its kSpNames), and the materials naming them */
 static const char *const g_pl_tex[2][3] = {{"hzn_plate_atlas2", "hzn_plate_nrml3", "hzn_plate_glos3"}, {"hzn_us_atlas", "hzn_us_nrml", "hzn_us_glos"}};
@@ -129,10 +140,13 @@ static unsigned char *pl_read_file(const wchar_t *path, DWORD *size)
     f = (g_pl_cfw ? g_pl_cfw : CreateFileW)(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     pl_tls_set(0);
     if (f == INVALID_HANDLE_VALUE) return NULL;
-    if (GetFileSizeEx(f, &n) && n.QuadPart > 0 && n.QuadPart < (256ll << 20) && (d = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n.QuadPart)) != NULL &&
-        (!ReadFile(f, d, (DWORD)n.QuadPart, &got, NULL) || got != (DWORD)n.QuadPart)) {
-        HeapFree(GetProcessHeap(), 0, d);
-        d = NULL;
+    if (GetFileSizeEx(f, &n) && n.QuadPart > 0 && n.QuadPart < (256ll << 20) && (d = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n.QuadPart + 1)) != NULL) {
+        if (!ReadFile(f, d, (DWORD)n.QuadPart, &got, NULL) || got != (DWORD)n.QuadPart) {
+            HeapFree(GetProcessHeap(), 0, d);
+            d = NULL;
+        } else {
+            d[got] = 0;
+        }
     }
     CloseHandle(f);
     if (d) *size = got;
@@ -272,10 +286,10 @@ static void plates_store(const mods_record *records, unsigned count, ULONGLONG n
 }
 
 /* ---- PlateHide.csv: "rel;index offset;index count;start:count,...;position offset;lamp;shadow ranges" (its v3 header line) ---- */
-static unsigned long long pl_num(const char **p)
+static unsigned long long pl_num(const char **p, const char *end)
 {
     unsigned long long v = 0;
-    while (**p >= '0' && **p <= '9') v = v * 10 + (unsigned)(*(*p)++ - '0');
+    while (*p < end && **p >= '0' && **p <= '9') v = v * 10 + (unsigned)(*(*p)++ - '0');
     return v;
 }
 
@@ -290,29 +304,30 @@ static void pl_load_hide(void)
     g_pl_hide = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(pl_hide) * PL_HIDE_MAX);
     p = (const char *)d; end = p + n;
     while (g_pl_hide && p < end && g_pl_nhide < PL_HIDE_MAX) {
-        const char *line = p;
+        const char *line = p, *lend;
         pl_hide *h = &g_pl_hide[g_pl_nhide];
         unsigned k = 0;
         while (p < end && *p != '\n') p++;
+        lend = p;
         if (p < end) p++;
-        if (*line == '#') continue;
-        while (line < p && *line != ';' && k < sizeof h->rel - 1) h->rel[k++] = pl_lower(*line++);
+        if (line >= lend || *line == '#') continue;
+        while (line < lend && *line != ';' && k < sizeof h->rel - 1) h->rel[k++] = pl_lower(*line++);
         h->rel[k] = 0;
-        if (line >= p || *line++ != ';') continue;
-        h->ioff = pl_num(&line); if (*line++ != ';') continue;
-        h->icount = pl_num(&line); if (*line++ != ';') continue;
+        if (line >= lend || *line++ != ';') continue;
+        h->ioff = pl_num(&line, lend); if (line >= lend || *line++ != ';') continue;
+        h->icount = pl_num(&line, lend); if (line >= lend || *line++ != ';') continue;
         while (h->nr < 16) {
-            h->rr[h->nr][0] = pl_num(&line);
-            if (*line != ':') break;
+            h->rr[h->nr][0] = pl_num(&line, lend);
+            if (line >= lend || *line != ':') break;
             line++;
-            h->rr[h->nr][1] = pl_num(&line);
+            h->rr[h->nr][1] = pl_num(&line, lend);
             h->nr++;
-            if (*line != ',') break;
+            if (line >= lend || *line != ',') break;
             line++;
         }
-        while (line < p && *line != ';') line++;
-        if (line >= p || *line++ != ';') continue;
-        h->posoff = pl_num(&line);
+        while (line < lend && *line != ';') line++;
+        if (line >= lend || *line++ != ';') continue;
+        h->posoff = pl_num(&line, lend);
         if (h->nr) g_pl_nhide++;
     }
     HeapFree(GetProcessHeap(), 0, d);
@@ -410,16 +425,31 @@ static int pl_make(pl_text *t, int us)
  * same way, its live_scan / live_apply): the old textures' data is found in memory by samples of it, and the blocks that differ are written. */
 #define PL_SWHDR 83u                    /* a swatchbin's header before its data */
 #define PL_LIVE_COPIES 4
+#define PL_PROT_MAX 128
 static DWORD g_pl_write_tls = TLS_OUT_OF_INDEXES;
+
+typedef struct {
+    unsigned n;
+    void *page[PL_PROT_MAX];
+    DWORD old[PL_PROT_MAX];
+} pl_prot_log;
 
 static LONG CALLBACK pl_live_veh(EXCEPTION_POINTERS *ep)
 {
     DWORD old;
     void *at;
-    if (g_pl_write_tls == TLS_OUT_OF_INDEXES || !TlsGetValue(g_pl_write_tls) || ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
+    pl_prot_log *pl;
+    if (g_pl_write_tls == TLS_OUT_OF_INDEXES || !(pl = (pl_prot_log *)TlsGetValue(g_pl_write_tls)) ||
+        ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
         return EXCEPTION_CONTINUE_SEARCH;
     at = (void *)(ep->ExceptionRecord->ExceptionInformation[1] & ~(ULONG_PTR)4095);
-    return VirtualProtect(at, 4096, PAGE_READWRITE, &old) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+    if (!VirtualProtect(at, 4096, PAGE_READWRITE, &old)) return EXCEPTION_CONTINUE_SEARCH;
+    if (pl->n < PL_PROT_MAX) {
+        pl->page[pl->n] = at;
+        pl->old[pl->n] = old;
+        pl->n++;
+    }
+    return EXCEPTION_CONTINUE_EXECUTION;
 }
 
 /* 1 when at least 9 in 10 of the 64-byte blocks of [mem, mem+n) are `ref`'s. */
@@ -489,8 +519,11 @@ static unsigned pl_write_blocks(ULONG_PTR at, const unsigned char *now, SIZE_T n
 {
     unsigned char cur[64];
     SIZE_T j, m;
-    unsigned w = 0;
-    TlsSetValue(g_pl_write_tls, (void *)1);
+    unsigned w = 0, i;
+    pl_prot_log pl;
+    DWORD tmp;
+    pl.n = 0;
+    TlsSetValue(g_pl_write_tls, &pl);
     for (j = 0; j < n; j += 64) {
         m = n - j < 64 ? n - j : 64;
         if (!read_game_memory((void *)(at + j), cur, m) || mem_equal(cur, now + j, m)) continue;
@@ -498,6 +531,7 @@ static unsigned pl_write_blocks(ULONG_PTR at, const unsigned char *now, SIZE_T n
         w++;
     }
     TlsSetValue(g_pl_write_tls, NULL);
+    for (i = pl.n; i > 0; i--) VirtualProtect(pl.page[i - 1], 4096, pl.old[i - 1], &tmp);
     return w;
 }
 
@@ -531,20 +565,30 @@ static void pl_live_reconcile(void)
             wchar_t path[MAX_PATH + 80];
             if (t->state[us] != 2) continue;
             for (k = 0; k < 3; k++) { pl_tex_path(t, us, k, path); old[k] = pl_read_file(path, &on[k]); }
-            AcquireSRWLockExclusive(&g_pl_lock);
-            mem_copy(t->fields, now, MODS_PLATE_FIELDS);
-            ReleaseSRWLockExclusive(&g_pl_lock);
-            if (pl_make(t, us))
-                for (k = 0; k < 3; k++) {
-                    ULONG_PTR at[PL_LIVE_COPIES];
-                    unsigned c, f;
-                    pl_tex_path(t, us, k, path);
-                    neu[k] = pl_read_file(path, &nn[k]);
-                    if (!old[k] || !neu[k] || on[k] != nn[k] || on[k] <= PL_SWHDR + 4096) continue;
-                    c = pl_find_copies(old[k] + PL_SWHDR, on[k] - PL_SWHDR, neu[k], nn[k], at);
-                    for (f = 0; f < c; f++) blocks += pl_write_blocks(at[f], neu[k] + PL_SWHDR, on[k] - PL_SWHDR);
-                    copies += c;
-                }
+            {
+                unsigned char prev[MODS_PLATE_FIELDS];
+                int made;
+                AcquireSRWLockExclusive(&g_pl_lock);
+                mem_copy(prev, t->fields, MODS_PLATE_FIELDS);
+                mem_copy(t->fields, now, MODS_PLATE_FIELDS);
+                ReleaseSRWLockExclusive(&g_pl_lock);
+                made = pl_make(t, us);
+                if (!made) {
+                    AcquireSRWLockExclusive(&g_pl_lock);
+                    mem_copy(t->fields, prev, MODS_PLATE_FIELDS);
+                    ReleaseSRWLockExclusive(&g_pl_lock);
+                } else
+                    for (k = 0; k < 3; k++) {
+                        ULONG_PTR at[PL_LIVE_COPIES];
+                        unsigned c, f;
+                        pl_tex_path(t, us, k, path);
+                        neu[k] = pl_read_file(path, &nn[k]);
+                        if (!old[k] || !neu[k] || on[k] != nn[k] || on[k] <= PL_SWHDR + 4096) continue;
+                        c = pl_find_copies(old[k] + PL_SWHDR, on[k] - PL_SWHDR, neu[k], nn[k], at);
+                        for (f = 0; f < c; f++) blocks += pl_write_blocks(at[f], neu[k] + PL_SWHDR, on[k] - PL_SWHDR);
+                        copies += c;
+                    }
+            }
             for (k = 0; k < 3; k++) { if (old[k]) HeapFree(GetProcessHeap(), 0, old[k]); if (neu[k]) HeapFree(GetProcessHeap(), 0, neu[k]); }
             log_begin();
             log_raw("plates: owner "); log_dec(owner); log_raw("'s new plate \""); log_raw(shown); log_raw(us ? "\" (US): " : "\" (EU): ");
@@ -863,12 +907,18 @@ static pl_load *pl_load_at(const wchar_t *path, int at)
 static void pl_settle(pl_load *ld)
 {
     ULONGLONG t0 = GetTickCount64();
-    unsigned char owner, p[MODS_PLATE];
+    unsigned char owner, init_owner, p[MODS_PLATE];
+    void *car_obj;
     unsigned i;
-    int have = 0, text, mine = 0;
-    if (ld->plate_state) return;
+    int have = 0, text, mine = 0, state;
+    AcquireSRWLockShared(&g_pl_lock);
+    state = ld->plate_state;
+    init_owner = ld->owner;
+    car_obj = ld->car_obj;
+    ReleaseSRWLockShared(&g_pl_lock);
+    if (state) return;
     for (;;) {
-        owner = ld->owner ? ld->owner : pl_owner_of(ld->car_obj);
+        owner = init_owner ? init_owner : pl_owner_of(car_obj);
         if (owner) {
             AcquireSRWLockShared(&g_pl_lock);
             if (g_pl.owner_at[owner]) { have = 1; for (i = 0; i < MODS_PLATE; i++) p[i] = g_pl.owner_plate[owner][i]; }
@@ -877,7 +927,7 @@ static void pl_settle(pl_load *ld)
         if (have || GetTickCount64() - t0 >= PL_OWNER_WAIT_MS) break;
         Sleep(50);
     }
-    text = have && (p[0] & MODS_PLATE_LOADED) ? pl_text_for(ld->car_obj, p + 1) : -1;
+    text = have && (p[0] & MODS_PLATE_LOADED) ? pl_text_for(car_obj, p + 1) : -1;
     AcquireSRWLockExclusive(&g_pl_lock);
     if (!ld->plate_state) {
         mine = 1;
@@ -890,25 +940,38 @@ static void pl_settle(pl_load *ld)
     }
     ReleaseSRWLockExclusive(&g_pl_lock);
     if (mine && InterlockedIncrement((volatile LONG *)&g_pl.settled) <= 40) {
-        char shown[32];
+        char shown[32], car_name[64], code_name[4];
+        int pstate;
+        unsigned char pcopy[MODS_PLATE];
+        AcquireSRWLockShared(&g_pl_lock);
+        lstrcpynA(car_name, ld->car, (int)sizeof car_name);
+        lstrcpynA(code_name, ld->code, (int)sizeof code_name);
+        pstate = ld->plate_state;
+        mem_copy(pcopy, ld->plate, MODS_PLATE);
+        ReleaseSRWLockShared(&g_pl_lock);
         log_begin();
-        log_raw("plates: car "); log_raw(ld->car); log_raw(" ("); log_raw(ld->code); log_raw(") owner ");
+        log_raw("plates: car "); log_raw(car_name); log_raw(" ("); log_raw(code_name); log_raw(") owner ");
         if (owner) log_dec(owner); else log_raw("unknown");
-        if (ld->plate_state == 1) {
-            plates_text(ld->plate + 1, shown);
-            log_raw(": plate \""); log_raw(shown); log_raw(ld->plate[0] & MODS_PLATE_REMOVED ? "\", taken off\n" : "\"\n");
+        if (pstate == 1) {
+            plates_text(pcopy + 1, shown);
+            log_raw(": plate \""); log_raw(shown); log_raw(pcopy[0] & MODS_PLATE_REMOVED ? "\", taken off\n" : "\"\n");
         } else log_raw(!owner ? ": not told while the car loaded, HORIZON plate\n" :
                        have && (p[0] & MODS_PLATE_LOADED) ? ": no room for another plate text, HORIZON plate\n" :
                        have ? ": no LicencePlates there, HORIZON plate\n" : ": no plate from its owner yet (an older server or shim), HORIZON plate\n");
     }
 }
 
-/* path with `n` characters at `at` replaced by `with` (ASCII) */
-static void pl_swap(const wchar_t *path, int at, const char *with, unsigned n, wchar_t *out, unsigned cap)
+/* path with `n` characters at `at` replaced by `with` (ASCII). -> 1 on success, 0 if out of bounds. */
+static int pl_swap(const wchar_t *path, int at, const char *with, unsigned n, wchar_t *out, unsigned cap)
 {
     unsigned i;
+    int len;
+    if (!path || !out || cap == 0 || at < 0) return 0;
+    len = lstrlenW(path);
+    if (len < 0 || (unsigned)len >= cap || (unsigned)at + n > (unsigned)len || (unsigned)at + n >= cap) return 0;
     lstrcpynW(out, path, (int)cap);
     for (i = 0; i < n; i++) out[at + i] = (wchar_t)(unsigned char)with[i];
+    return 1;
 }
 
 /* path with its file name (after the last \) replaced by `name` */
@@ -931,13 +994,13 @@ static int pl_classify_ours(const wchar_t *n, pl_file *f)
     int at, i, k, us;
     f->kind = PL_NONE;
     if (!g_pl_remote) return PL_NONE;
-    if ((at = pl_wfind(n, "\\scene\\exterior\\")) >= 0 && n[at + 19] == L'\\' && (f->ld = pl_load_at(n, at + 16)) != NULL) {
-        pl_swap(n, at + 16, "hzn", 3, f->real, MAX_PATH + 80);
+    if ((at = pl_wfind(n, "\\scene\\exterior\\")) >= 0 && n[at + 16] && n[at + 17] && n[at + 18] && n[at + 19] == L'\\' && (f->ld = pl_load_at(n, at + 16)) != NULL) {
+        if (!pl_swap(n, at + 16, "hzn", 3, f->real, MAX_PATH + 80)) return PL_NONE;
         return f->kind = PL_MODEL;
     }
     if ((at = pl_wfind(n, "\\materials\\badges\\")) >= 0 && pl_wfind(n + at + 18, "_plate_") == 3 && (f->ld = pl_load_at(n, at + 18)) != NULL) {
         f->us = pl_wfind(n + at + 18, "_plate_us_") == 3;
-        pl_swap(n, at + 18, "hzn", 3, f->real, MAX_PATH + 80);
+        if (!pl_swap(n, at + 18, "hzn", 3, f->real, MAX_PATH + 80)) return PL_NONE;
         return f->kind = PL_MATERIAL;
     }
     if (pl_wfind(n, "\\textures\\hzn\\") >= 0 && (at = pl_wfind(n, ".swatchbin")) >= 4 && n[at - 3] == L'_' && !n[at + 10])
@@ -953,7 +1016,7 @@ static int pl_classify_ours(const wchar_t *n, pl_file *f)
                 ReleaseSRWLockShared(&g_pl_lock);
                 if (k < 0) return PL_NONE;
                 f->us = us; f->k = k; f->text = i;
-                pl_swap(n, at - 2, "sp", 2, f->real, MAX_PATH + 80);
+                if (!pl_swap(n, at - 2, "sp", 2, f->real, MAX_PATH + 80)) return PL_NONE;
                 return f->kind = PL_TEXTURE;
             }
     return PL_NONE;
@@ -1115,30 +1178,36 @@ static HANDLE WINAPI pl_fffx(LPCWSTR n, FINDEX_INFO_LEVELS l, LPVOID d, FINDEX_S
     return g_pl_fffx(n, l, d, o, fi, fl);
 }
 
-/* The plugin's file (its SHA-256) is the pinned build. */
-static int pl_dll_pinned(const wchar_t *path)
+/* The build of g_pl_builds the plugin's file is (its SHA-256, kept in g_pl_dll_hex), NULL when it is none of them or cannot be read. */
+static const pl_build *pl_dll_build(const wchar_t *path)
 {
     DWORD n = 0;
     unsigned char *d = pl_read_file(path, &n);
     sha256_ctx c;
-    char hex[65];
-    if (!d) return 0;
+    unsigned i;
+    g_pl_dll_hex[0] = 0;
+    if (!d) return NULL;
     sha256_init(&c);
     sha256_update(&c, d, n);
-    sha256_final_hex(&c, hex);
+    sha256_final_hex(&c, g_pl_dll_hex);
     HeapFree(GetProcessHeap(), 0, d);
-    return !lstrcmpA(hex, g_pl_dll_sha);
+    for (i = 0; i < sizeof g_pl_builds / sizeof g_pl_builds[0]; i++)
+        if (!lstrcmpA(g_pl_dll_hex, g_pl_builds[i].sha256)) return &g_pl_builds[i];
+    return NULL;
 }
 
 static void pl_clean_cache(void)
 {
-    wchar_t pat[MAX_PATH + 60], one[MAX_PATH + 80];
+    wchar_t pat[MAX_PATH + 60], one[MAX_PATH * 2];
     WIN32_FIND_DATAW fd;
     HANDLE h;
+    int clen = lstrlenW(g_pl_cache);
+    if (clen <= 0 || clen + 3 >= (int)(sizeof pat / sizeof pat[0])) return;
     lstrcpyW(pat, g_pl_cache); lstrcatW(pat, L"\\*");
     if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) return;
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (clen + 1 + lstrlenW(fd.cFileName) >= (int)(sizeof one / sizeof one[0])) continue;
         lstrcpyW(one, g_pl_cache); lstrcatW(one, L"\\"); lstrcatW(one, fd.cFileName);
         DeleteFileW(one);
     } while (FindNextFileW(h, &fd));
@@ -1147,8 +1216,8 @@ static void pl_clean_cache(void)
 
 /* After every mod has started (the mod state worker): finds the plugin, shares this player's plate and, online with the lighting hooks, draws
  * the other players' plates. */
-/* The pinned plugin's folders and the file hooks (once): the hooks also send Extra Options' look-ups of the plugin's "\hzp\" files, and of
- * ours, to LicencePlates' own media folder (pl_classify). 1 when the pinned plugin is loaded. */
+/* A known plugin's folders and the file hooks (once): the hooks also send Extra Options' look-ups of the plugin's "\hzp\" files, and of
+ * ours, to LicencePlates' own media folder (pl_classify). 1 when a build of g_pl_builds is loaded (g_pl_build). */
 static int pl_files_setup(void)
 {
     static volatile LONG state;     /* 0 not yet, 1 ready, 2 not available */
@@ -1164,7 +1233,7 @@ static int pl_files_setup(void)
     m = GetModuleHandleW(L"PlateLight.dll");
     if (m && GetModuleFileNameW(m, dll, MAX_PATH))
         for (i = 0; dll[i]; i++) if (dll[i] == L'\\' || dll[i] == L'/') last = i;
-    if (last > 0 && pl_dll_pinned(dll)) {
+    if (last > 0 && (g_pl_build = pl_dll_build(dll)) != NULL) {
         lstrcpynW(g_pl_plugins, dll, last + 1);
         lstrcpyW(g_pl_ini, g_pl_plugins); lstrcatW(g_pl_ini, L"\\PlateLight.ini");
         lstrcpyW(g_pl_media, g_pl_plugins);
@@ -1200,22 +1269,30 @@ static void plates_start_hooks(unsigned char *img, const wchar_t *azimuth_dir, i
         return;
     }
     if (!pl_files_setup()) {
+        unsigned i;
         log_begin();
-        log_raw("plates: PlateLight.dll is not LicencePlates 1.0.0 (its SHA-256 differs), or its file hooks failed: this player's plate is not shared, other players' cars keep the HORIZON plate\n");
+        if (g_pl_build) log_raw("plates: the file hooks failed (above)");
+        else {
+            log_raw("plates: PlateLight.dll is none of the LicencePlates builds FH2MP knows (");
+            for (i = 0; i < sizeof g_pl_builds / sizeof g_pl_builds[0]; i++) { if (i) log_raw(", "); log_raw(g_pl_builds[i].version); }
+            log_raw("; its SHA-256 is "); log_raw(g_pl_dll_hex[0] ? g_pl_dll_hex : "unknown, the file could not be read"); log_raw(")");
+        }
+        log_raw(": this player's plate is not shared, other players' cars keep the HORIZON plate\n");
         return;
     }
     InterlockedExchange(&g_pl_loaded, 1);
     log_begin();
-    log_raw("plates: LicencePlates 1.0.0 (Philipp55112) found: this player's plate is shared");
+    log_raw("plates: LicencePlates "); log_raw(g_pl_build->version); log_raw(" (Philipp55112) found: this player's plate is shared");
     if (GetEnvironmentVariableW(L"FH2MP_NO_PLATES", env, 8) != 0) { log_raw("; FH2MP_NO_PLATES is set: other players' cars keep the HORIZON plate\n"); return; }
     if (!share || !img || !azimuth_dir || lstrlenW(azimuth_dir) > MAX_PATH - 20) { log_raw("; without the lighting hooks other players' cars keep the HORIZON plate\n"); return; }
     log_raw("\n");
-    if (!mem_equal((const unsigned char *)m + PL_GEN_RVA, g_pl_gen_code, sizeof g_pl_gen_code)) {
-        log_begin(); log_raw("plates: the plugin's plate generator is not where the pinned build has it: other players' cars keep the HORIZON plate\n");
+    if (!mem_equal((const unsigned char *)m + g_pl_build->gen_rva, g_pl_gen_code, sizeof g_pl_gen_code)) {
+        log_begin(); log_raw("plates: the plugin's plate generator is not at +0x"); log_hex(g_pl_build->gen_rva, 5);
+        log_raw(" where LicencePlates "); log_raw(g_pl_build->version); log_raw(" has it: other players' cars keep the HORIZON plate\n");
         return;
     }
     g_pl_img = img;
-    g_pl_gen = (pl_gen_fn)(void *)((unsigned char *)m + PL_GEN_RVA);
+    g_pl_gen = (pl_gen_fn)(void *)((unsigned char *)m + g_pl_build->gen_rva);
     lstrcpyW(g_pl_cache, azimuth_dir); lstrcatW(g_pl_cache, L"\\fh2mp");
     CreateDirectoryW(g_pl_cache, NULL);
     lstrcatW(g_pl_cache, L"\\plates");

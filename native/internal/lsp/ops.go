@@ -636,7 +636,7 @@ func (o *Ops) overview() pyjson.Obj {
 	scores := must(c.Sb.Count())
 	now := time.Now()
 	return pyjson.Obj{{K: "time", V: now.Unix()}, {K: "uptime", V: int64(now.Sub(opsStarted).Seconds())}, {K: "env", V: c.Auth.Env},
-		{K: "auth", V: c.Auth.Mode}, {K: "registration", V: c.Auth.Registration}, {K: "maintenance", V: objAny(cfg, "maintenance")},
+		{K: "auth", V: c.Auth.Mode}, {K: "registration", V: c.Auth.RegistrationMode()}, {K: "maintenance", V: objAny(cfg, "maintenance")},
 		{K: "online", V: c.OnlineCount()}, {K: "accounts", V: st["accounts"]}, {K: "sessions", V: st["sessions"]}, {K: "registered24h", V: st["registered_24h"]},
 		{K: "players", V: players}, {K: "scores", V: scores}, {K: "notifications", V: nn}, {K: "userContent", V: ugcN},
 		{K: "clubs", V: clubs}, {K: "lobbies", V: c.Xbl.Count()},
@@ -1237,7 +1237,7 @@ func (o *Ops) getConfig() pyjson.Obj {
 	if !ok {
 		news = []any{}
 	}
-	return pyjson.Obj{{K: "env", V: c.Auth.Env}, {K: "auth", V: c.Auth.Mode}, {K: "registration", V: c.Auth.Registration},
+	return pyjson.Obj{{K: "env", V: c.Auth.Env}, {K: "auth", V: c.Auth.Mode}, {K: "registration", V: c.Auth.RegistrationMode()},
 		{K: "motd", V: objAny(cf, "motd")}, {K: "maintenance", V: objAny(cf, "maintenance")}, {K: "minLauncher", V: objAny(cf, "minLauncher")}, {K: "minShim", V: objAny(cf, "minShim")},
 		{K: "links", V: objAny(cf, "links")}, {K: "heroImage", V: hero}, {K: "news", V: news},
 		{K: "blockedNames", V: o.savedBlocklist("blockedNames")}, {K: "blockedWords", V: o.savedBlocklist("blockedWords")}}
@@ -1445,13 +1445,14 @@ func (o *Ops) applyConfig(saved pyjson.Obj) {
 	l.Config.mu.Lock()
 	l.Config.Overlay = overlay
 	l.Config.mu.Unlock()
-	if rv, ok := saved.Get("registration"); ok {
-		o.C.Auth.Registration = pyjson.PyStr(rv)
+	rv, hasReg := saved.Get("registration")
+	reg := ""
+	if hasReg {
+		reg = pyjson.PyStr(rv)
 	}
 	names, _ := saved.Get("blockedNames")
 	words, _ := saved.Get("blockedWords")
-	o.C.Auth.Blocked = append(append([]string(nil), o.C.Auth.BlockedFile...), foldAll(anyList(names))...)
-	o.C.Auth.BlockedWords = foldAll(anyList(words))
+	o.C.Auth.SetConfig(reg, hasReg, foldAll(anyList(names)), foldAll(anyList(words)))
 }
 
 func (o *Ops) setConfig(r *Req, d pyjson.Obj) pyjson.Obj {

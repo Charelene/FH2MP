@@ -25,7 +25,7 @@ WINEPREFIX="$work/prefix" WINEDEBUG=-all wine "$work/test.exe" --vector3 > "$wor
 [ "$(tr -d '\r\n' < "$work/vector3")" = "$(tr -d '\r\n' < tests/vectors/mods_request_v3.hex)" ] || { echo 'C v3 request differs from the server wire format (tests/vectors/mods_request_v3.hex)'; exit 1; }
 tr -d '\r' < tests/vectors/mods_reply_v3.hex > "$work/reply3"
 WINEPREFIX="$work/prefix" WINEDEBUG=-all wine "$work/test.exe" --reply3 "$work/reply3"
-# LicencePlates 1.0.0's own files, where this machine has them unpacked (FH2MP_LICENCEPLATES = its LicencePlates folder): skipped elsewhere
+# LicencePlates' own files (1.0.0, 1.0.1 or 1.0.2), where this machine has them unpacked (FH2MP_LICENCEPLATES = its LicencePlates folder): skipped elsewhere
 if [ -d "${FH2MP_LICENCEPLATES:-}" ]; then
   WINEPREFIX="$work/prefix" WINEDEBUG=-all wine "$work/test.exe" --plates-real "$(winepath -w "$FH2MP_LICENCEPLATES" 2>/dev/null || echo "$FH2MP_LICENCEPLATES")"
 fi

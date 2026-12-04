@@ -111,4 +111,7 @@ int main(void)
 EOT
 ${HOSTCC:-cc} -O2 -Wall -Wextra -Wno-unused-function -I src -o "$tmp/t" "$tmp/t.c"
 "$tmp/t"
+grep -q '((void \*(\*)(void \*, int))(g_lml_img + LML_GET_LOCAL_PLAYER_RVA))(provider, 0)' src/lms_laps.inc || { echo "FAIL: lms_laps.inc must pass (provider, 0) to LML_GET_LOCAL_PLAYER_RVA" >&2; exit 1; }
+grep -q 'read_game_memory(dynamics, &vtable' src/lms_laps.inc || { echo "FAIL: lms_laps.inc must validate dynamics vtable with read_game_memory" >&2; exit 1; }
+grep -q 'read_game_memory(car, &vtable' src/lms_laps.inc || { echo "FAIL: lms_laps.inc must validate car vtable with read_game_memory" >&2; exit 1; }
 echo "lms hud view: all checks pass"

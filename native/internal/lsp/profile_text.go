@@ -103,7 +103,8 @@ func (l *Launcher) setProfile(me int64, body pyjson.Obj) (any, error) {
 		if !isStr {
 			return nil, auth.NewError(400, "bad_request", "").WithXuid(me).WithDetail(f.key + " is " + pyjson.TypeName(v))
 		}
-		text, err := cleanProfileText(f, s, l.C.Auth.Blocked, l.C.Auth.BlockedWords)
+		blocked, blockedWords := l.C.Auth.BlockedLists()
+		text, err := cleanProfileText(f, s, blocked, blockedWords)
 		if err != nil {
 			if ae, ok := err.(*auth.Error); ok {
 				return nil, ae.WithXuid(me)

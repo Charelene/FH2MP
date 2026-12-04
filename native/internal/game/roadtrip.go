@@ -386,6 +386,9 @@ func (w *World) RtVote(peer *Peer, idx int) {
 		w.LogEvery([2]any{"vote-ignored", peer.Addr}, 10.0, fmt.Sprintf("%d vote for location index %d ignored (owner %d): %s", peer.Addr.Port, idx, peer.Owner, why), diag.Info)
 		return
 	}
+	if w.RtCandidates == nil {
+		return
+	}
 	w.RtVotes.Set(peer, idx)
 	counts := w.rtCounts()
 	w.Logf("%d voted for location index %d (%d); tally %s", peer.Addr.Port, idx, w.RtCandidates.Locs[idx], intList(counts[:]))
@@ -503,6 +506,9 @@ func (w *World) RtFinishVote() {
 			break
 		}
 	}
+	if w.RtCandidates == nil {
+		return
+	}
 	w.RtWinner = winner
 	w.RtState = RTCarSelect
 	w.RtEndMs = w.NowMs() + RTCarSelectMs
@@ -560,6 +566,9 @@ func (w *World) RtCheckReady(force bool) {
 
 // RtStartDrive: car select is over; everybody drives to the first event of the winning location.
 func (w *World) RtStartDrive() {
+	if w.RtCandidates == nil {
+		return
+	}
 	loc := w.RtCandidates.Locs[w.RtWinner]
 	race := w.rtRace()
 	w.RtState = RTDriveToEvent

@@ -15,10 +15,12 @@ import (
 // about unixtime*2^32 and a multiple of 4; it may be at most 300 s old and 30 s ahead of the server clock. Each accepted id is remembered
 // while it is inside that window, which is the replay protection: a repeat is answered from the result cache or dropped.
 const (
-	msgPast    = 300 * time.Second
-	msgFuture  = 30 * time.Second
-	maxSeen    = 4096
-	maxResults = 64
+	msgPast        = 300 * time.Second
+	msgFuture      = 30 * time.Second
+	maxSeen        = 4096
+	maxResults     = 64
+	maxPushes      = 4096
+	maxPendingAcks = 256
 	// A result larger than this is not cached for a repeated request.
 	maxCachedResult = 64 << 10
 )
@@ -141,6 +143,7 @@ type session struct {
 	resultQ    []int64
 	bySrv      map[int64]int64
 	pushes     map[int64]int
+	pushQ      []int64
 	acks       []int64
 }
 
@@ -216,9 +219,13 @@ func (ss *session) cacheResult(reqID, serverID int64, body []byte) {
 	if len(body) > maxCachedResult {
 		return
 	}
+	if prev := ss.results[reqID]; prev != nil {
+		delete(ss.bySrv, prev.serverID)
+	} else {
+		ss.resultQ = append(ss.resultQ, reqID)
+	}
 	ss.results[reqID] = &cachedResult{body: body, serverID: serverID}
 	ss.bySrv[serverID] = reqID
-	ss.resultQ = append(ss.resultQ, reqID)
 	for len(ss.resultQ) > maxResults {
 		old := ss.resultQ[0]
 		ss.resultQ = ss.resultQ[1:]
@@ -226,6 +233,18 @@ func (ss *session) cacheResult(reqID, serverID int64, body []byte) {
 			delete(ss.bySrv, r.serverID)
 			delete(ss.results, old)
 		}
+	}
+}
+
+func (ss *session) recordPush(id int64, pts int) {
+	if _, exists := ss.pushes[id]; !exists {
+		ss.pushQ = append(ss.pushQ, id)
+	}
+	ss.pushes[id] = pts
+	for len(ss.pushQ) > maxPushes {
+		old := ss.pushQ[0]
+		ss.pushQ = ss.pushQ[1:]
+		delete(ss.pushes, old)
 	}
 }
 

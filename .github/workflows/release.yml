@@ -59,9 +59,12 @@ jobs:
         with: { name: shim-unsigned, path: dist/*.zip }
 
   # FH2MP.dll is built with mingw on Linux; the signing action runs on Windows, so the zip is unpacked, signed and packed again here.
+  # Only tag pushes sign and publish; workflow_dispatch runs check + unsigned shim build as a dry run.
   shim-sign:
     needs: shim
+    if: github.event_name == 'push'
     runs-on: windows-2025
+    environment: release              # required reviewers gate both Azure signing and GitHub publishing
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -102,7 +105,7 @@ jobs:
 
   publish:
     needs: [check, shim-sign]
-    if: ${{ !failure() && !cancelled() }}         # a release that carries its shim skips the shim jobs
+    if: ${{ github.event_name == 'push' && !failure() && !cancelled() }} # a release that carries its shim skips the shim jobs
     runs-on: ubuntu-22.04
     permissions: { contents: write }
     environment: release              # add required reviewers to this environment in the repository settings to gate signing + publishing

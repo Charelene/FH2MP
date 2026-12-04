@@ -102,7 +102,9 @@ func (s *Server) registerAPI() {
 			}
 			return nil, re
 		}
-		s.bind(c.k, xuid, tag, r.DeviceID, r.Pubkey)
+		if err := s.bind(c.k, xuid, tag, r.DeviceID, r.Pubkey); err != nil {
+			return nil, err
+		}
 		c.ss.mu.Lock()
 		app, platform := c.ss.appVersion, c.ss.platform
 		c.ss.mu.Unlock()
@@ -153,9 +155,9 @@ func (s *Server) registerAPI() {
 		if err != nil {
 			return nil, s.internal(c, "updates.getDifference", err)
 		}
-		if r.Pts < gone {
-			// Updates after the client's pts were dropped (it acked them before, or they were older than the store keeps): it reloads its
-			// state instead.
+		if r.Pts < gone && len(rows) == 0 {
+			// Updates after the client's pts were dropped (it acked them before, or they were older than the store keeps) and no retained
+			// secret-chat updates remain after r.Pts: it reloads its state instead.
 			log.Info("mt.difference_too_long " + diag.KV(diag.KVP{K: "xuid", V: fmt.Sprintf("%#x", x)}, diag.KVP{K: "client_pts", V: r.Pts},
 				diag.KVP{K: "dropped_up_to", V: gone}, diag.KVP{K: "server_pts", V: cur}))
 			return &tl.UpdatesDifferenceTooLong{Pts: cur}, nil

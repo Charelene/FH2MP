@@ -984,6 +984,19 @@ func storeHeavy(c *Core, r *Req, req *xls.Struct) (*xls.Struct, error) {
 	if n := req.Int("fileCount"); n != 0 {
 		ids = ids[:min(len(ids), int(max(0, n)))]
 	}
+	seen := map[int64]bool{}
+	uniq := ids[:0]
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		uniq = append(uniq, id)
+		if len(uniq) >= 64 {
+			break
+		}
+	}
+	ids = uniq
 	files, err := c.Ugc.Files(ids)
 	if err != nil {
 		return nil, err
@@ -1137,7 +1150,7 @@ func storeFeaturedLiveries(c *Core, r *Req, req *xls.Struct) (*xls.Struct, error
 
 func storeDrivatarLiveries(c *Core, r *Req, req *xls.Struct) (*xls.Struct, error) {
 	rows, err := c.DB.Query("SELECT id, versioned_id FROM ugc_files WHERE kind='livery' AND car_id=? AND removed=0 AND versioned_id IS NOT NULL "+
-		"ORDER BY likes DESC, id DESC LIMIT ?", req.Int("carId"), max(1, req.Int("maxContentResults")))
+		"ORDER BY likes DESC, id DESC LIMIT ?", req.Int("carId"), listLimit(req.Int("maxContentResults"), 100, 10))
 	if err != nil {
 		return nil, err
 	}

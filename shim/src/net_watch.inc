@@ -294,15 +294,19 @@ static void nw_disconnect(void *connection, unsigned reason)
 static int net_watch_header(wchar_t *line)
 {
     static const wchar_t name[] = L"X-FH2MP-Net: ";
-    LONG seq = g_nw_text_seq;
+    LONG seq;
     int i, k;
-    if (seq == g_nw_text_sent) return 0;
-    for (k = 0; name[k]; k++) line[k] = name[k];
     while (InterlockedCompareExchange(&g_nw_text_lock, 1, 0) != 0) SwitchToThread();
+    seq = g_nw_text_seq;
+    if (seq == g_nw_text_sent) {
+        InterlockedExchange(&g_nw_text_lock, 0);
+        return 0;
+    }
+    for (k = 0; name[k]; k++) line[k] = name[k];
     for (i = 0; g_nw_text[i] && i < (int)sizeof g_nw_text - 1; i++) line[k + i] = (wchar_t)(unsigned char)g_nw_text[i];
+    g_nw_text_sent = seq;
     InterlockedExchange(&g_nw_text_lock, 0);
     line[k + i] = 0;
-    g_nw_text_sent = seq;
     return 1;
 }
 

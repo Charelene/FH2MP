@@ -291,9 +291,21 @@ func (m *Manager) Request(k Key, count int) {
 		mlog.Debug(fmt.Sprintf("request from %v for %d car(s) ignored: %s", name(k), count, why))
 		return
 	}
+	if count < 1 {
+		return
+	}
+	if count > HardCap {
+		count = HardCap
+	}
 	p.Canceled = IntSet{}
 	if _, ok := m.requests[p.Universe]; !ok {
 		m.universe = append(m.universe, p.Universe)
+	}
+	for _, rq := range m.requests[p.Universe] {
+		if rq.key == k {
+			rq.count = count
+			return
+		}
 	}
 	m.requests[p.Universe] = append(m.requests[p.Universe], &request{k, count})
 }
@@ -470,8 +482,7 @@ func (m *Manager) updateHolders(players []*Player, cars []*Car, now float64) {
 			if p.Capacity() < 1 && p.Models[car.Model] != 0 {
 				far, farD, ok := m.farthest(p)
 				if !ok {
-					// Python: self.cars[None] raises KeyError; the world's tick failure handler logs it.
-					panic("traffic: no car to evict")
+					continue
 				}
 				if -EvictMargin+farD <= d {
 					continue

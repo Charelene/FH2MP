@@ -375,6 +375,7 @@ type Service struct {
 	DB           *db.DB
 	Env          string
 	Mode         string
+	cfgMu        sync.RWMutex
 	Registration string
 	TokenIP      string
 	Clock        func() float64
@@ -619,10 +620,35 @@ func (s *Service) event(kind, ip string, xuid *int64, detail string) {
 
 func i64p(x int64) *int64 { return &x }
 
+// RegistrationMode returns the current registration mode safely for concurrent readers.
+func (s *Service) RegistrationMode() string {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.Registration
+}
+
+// BlockedLists returns the current blocked names and words slices safely for concurrent readers.
+func (s *Service) BlockedLists() (blocked, words []string) {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.Blocked, s.BlockedWords
+}
+
+// SetConfig atomically updates live registration and blocklist configuration (from the ops panel).
+func (s *Service) SetConfig(registration string, hasRegistration bool, blocked, blockedWords []string) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if hasRegistration {
+		s.Registration = registration
+	}
+	s.Blocked = append(append([]string(nil), s.BlockedFile...), blocked...)
+	s.BlockedWords = append([]string(nil), blockedWords...)
+}
+
 // Register makes an account. powCounter < 0 stands for a value that was not a non-negative integer.
 func (s *Service) Register(ip, challenge, pubkeyB64, gamertag string, powCounter int64, sigB64, invite string) (*Account, error) {
 	ip = NormIP(ip)
-	if s.Registration == "closed" {
+	if s.RegistrationMode() == "closed" {
 		return nil, aerr(403, "registration_closed", "new accounts are not being accepted right now").withDetail("FH2MP_REGISTRATION / the panel setting is 'closed'")
 	}
 	pubkey, err := unb64u(pubkeyB64)
@@ -639,7 +665,8 @@ func (s *Service) Register(ip, challenge, pubkeyB64, gamertag string, powCounter
 	if !s.hit([2]any{"reg", ip}, 10, 3600) {
 		return nil, aerr(429, "rate_limited", "too many attempts from this address").withDetail("registrations: over 10 per hour from this address")
 	}
-	tag, err := ValidateGamertag(gamertag, s.Blocked, s.BlockedWords)
+	blocked, blockedWords := s.BlockedLists()
+	tag, err := ValidateGamertag(gamertag, blocked, blockedWords)
 	if err != nil {
 		return nil, err
 	}
@@ -671,7 +698,7 @@ func (s *Service) Register(ip, challenge, pubkeyB64, gamertag string, powCounter
 	key := FoldTag(tag)
 	var xuid int64
 	err = s.DB.Do(func(t *db.Tx) error {
-		if s.Registration == "invite" {
+		if s.RegistrationMode() == "invite" {
 			code := sha256.Sum256([]byte(strings.ToUpper(strings.TrimSpace(invite))))
 			res, err := t.Exec("UPDATE invites SET uses_left=uses_left-1 WHERE code_hash=? AND uses_left>0", code[:])
 			if err != nil {
@@ -1077,7 +1104,8 @@ func (s *Service) Account(xuid int64) (*db.Row, error) {
 
 // Rename changes a gamertag (once per cooldown unless forced).
 func (s *Service) Rename(xuid int64, newTag string, force bool) (string, error) {
-	tag, err := ValidateGamertag(newTag, s.Blocked, s.BlockedWords)
+	blocked, blockedWords := s.BlockedLists()
+	tag, err := ValidateGamertag(newTag, blocked, blockedWords)
 	if err != nil {
 		return "", err
 	}
@@ -1131,7 +1159,8 @@ func (s *Service) TagAvailable(ip, tag string) (bool, error) {
 	if !s.hit([2]any{"tagcheck", NormIP(ip)}, 40, 60) {
 		return false, aerr(429, "rate_limited", "slow down").withDetail("gamertag checks: over 40 per minute from this address")
 	}
-	t, err := ValidateGamertag(tag, s.Blocked, s.BlockedWords)
+	blocked, blockedWords := s.BlockedLists()
+	t, err := ValidateGamertag(tag, blocked, blockedWords)
 	if err != nil {
 		return false, err
 	}

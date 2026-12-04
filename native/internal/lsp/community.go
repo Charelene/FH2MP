@@ -1010,15 +1010,57 @@ func (l *Launcher) handleCommunity(r *Req, method, p string, u *url.URL, body py
 			if v, ok := body.Get("kind"); ok && v != nil {
 				kind = pyjson.PyStr(v)
 			}
+			var host int64
+			if v, ok := body.Get("player"); ok && v != nil && lobby != "" {
+				if parsed, perr := strconv.ParseInt(pyjson.PyStr(v), 10, 64); perr == nil && parsed > 0 && parsed != me {
+					host = parsed
+				}
+			}
+			if host != 0 {
+				friends, err := l.C.Social.Friends(me)
+				if err != nil {
+					return nil, err
+				}
+				if !slices.Contains(friends, host) {
+					return nil, auth.NewError(403, "not_friends", "You can only join friends' games.").WithXuid(me).WithDetail(fmt.Sprintf("%#x is not a friend", host))
+				}
+				hostStr := fmt.Sprint(host)
+				scid, tmpl, name, hasSes := l.C.Xbl.SessionOf(hostStr)
+				if hasSes && l.C.Xbl.PrivateWorld(scid, tmpl, name) != "" {
+					return nil, auth.NewError(403, "private_lobby", "That game is invite-only.").WithXuid(me).WithDetail(fmt.Sprintf("host %#x is in private world", host))
+				}
+				inLobby := hasSes && strings.EqualFold(name, lobby)
+				pops, hasPops := l.C.Xbl.Populations()
+				if hasPops {
+					flagged := l.C.Xbl.FlaggedSet(pops)
+					if flagged[me] != flagged[host] {
+						return nil, auth.NewError(409, "lobby_unavailable", "This lobby is unavailable for your player pool.").WithXuid(me)
+					}
+					if !inLobby {
+						hostHex := fmt.Sprintf("%x", host)
+						for k, members := range pops {
+							if strings.EqualFold(k, lobby) {
+								for _, m := range members {
+									if strings.TrimLeft(strings.ToLower(m), "0") == hostHex {
+										inLobby = true
+										break
+									}
+								}
+							}
+						}
+					}
+				}
+				if !inLobby {
+					return nil, auth.NewError(409, "not_in_lobby", "That friend is no longer in that lobby.").WithXuid(me)
+				}
+			}
 			h, err := l.C.Xbl.Reserve(fmt.Sprint(me), lobby, kind)
 			if err != nil {
 				return nil, err
 			}
 			// "player": the friend whose game is joined (the Guide's Join Session In Progress)
-			if v, ok := body.Get("player"); ok && v != nil && lobby != "" {
-				if host, perr := strconv.ParseInt(pyjson.PyStr(v), 10, 64); perr == nil && host > 0 && host != me {
-					return pyjson.Obj{{K: "reservation", V: l.seatFor(me, h, host)}}, nil
-				}
+			if host != 0 {
+				return pyjson.Obj{{K: "reservation", V: l.seatFor(me, h, host)}}, nil
 			}
 			return pyjson.Obj{{K: "reservation", V: publicHold(h)}}, nil
 		case "DELETE":

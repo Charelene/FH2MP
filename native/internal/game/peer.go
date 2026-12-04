@@ -78,6 +78,7 @@ type Peer struct {
 	Seen                                  map[int]struct{}
 	Connected                             bool
 	ClientCounter                         uint64
+	ServerCounter                         uint64
 	LastKeepalive                         float64
 	TimeSyncSeq                           int
 	ConsoleAcked                          bool

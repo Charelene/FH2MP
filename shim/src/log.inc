@@ -44,12 +44,14 @@ static void log_lock(void)
 
 static void log_unlock(void)
 {
-    if (g_log_owner == GetCurrentThreadId()) {
+    DWORD me = GetCurrentThreadId();
+    if (g_log_owner == me) {
         if (--g_log_depth > 0) {
             return;
         }
-        g_log_owner = 0;
-        InterlockedExchange(&g_log_lock, 0);
+        if ((DWORD)InterlockedCompareExchange((volatile LONG *)&g_log_owner, 0, (LONG)me) == me) {
+            InterlockedExchange(&g_log_lock, 0);
+        }
     }
 }
 

@@ -229,14 +229,48 @@ func (w *World) rememberAndRelay(peer *Peer, mtype, router, oid int, tid *int, s
 	}
 	if len(hist) >= limit {
 		hist = replay.Compact(router, hist, netv2.MsgObjectUpdate)
-		peer.CompactAt[key] = maxInt(256, 2*len(hist))
 		if len(hist) > RelayHistoryCap {
 			hist = append(hist[:1], hist[len(hist)-RelayHistoryCap+1:]...)
 		}
+		peer.CompactAt[key] = minInt(RelayHistoryCap, maxInt(256, 2*len(hist)))
 		if track {
 			rhist = replay.Compact(router, rhist, netv2.MsgObjectUpdate)
 			if len(rhist) > RelayHistoryCap {
 				rhist = append(rhist[:1], rhist[len(rhist)-RelayHistoryCap+1:]...)
+			}
+		}
+	}
+	peerCap := PeerRelayHistoryCap
+	if !peer.Connected {
+		peerCap = HalfOpenRelayHistoryCap
+	}
+	totalHist := 0
+	for _, k := range peer.Objs.Keys() {
+		if k == key {
+			continue
+		}
+		if h, ok := peer.Objs.Get(k); ok {
+			totalHist += len(h)
+		}
+	}
+	if avail := peerCap - totalHist; avail <= 0 {
+		if len(hist) > 1 {
+			hist = hist[:1]
+		}
+		if track && len(rhist) > 1 {
+			rhist = rhist[:1]
+		}
+	} else if len(hist) > avail {
+		if avail == 1 {
+			hist = hist[:1]
+		} else {
+			hist = append(hist[:1], hist[len(hist)-avail+1:]...)
+		}
+		if track && len(rhist) > avail {
+			if avail == 1 {
+				rhist = rhist[:1]
+			} else {
+				rhist = append(rhist[:1], rhist[len(rhist)-avail+1:]...)
 			}
 		}
 	}

@@ -156,12 +156,13 @@ func (c *Chat) outgoing(m sentMsg) (Outgoing, error) {
 
 // send numbers a new message, seals it and keeps it for Resend.
 func (c *Chat) send(text string, action tl.DecryptedMessageActionClass) (Outgoing, error) {
-	in, out := c.seq.Next()
+	in, out := c.seq.Peek()
 	m := sentMsg{in: in, out: out, date: int(c.Now().Unix()), text: text, action: action}
 	o, err := c.outgoing(m)
 	if err != nil {
 		return Outgoing{}, err
 	}
+	c.seq.Sent++
 	if c.outbox = append(c.outbox, m); len(c.outbox) > Kept {
 		c.outbox = c.outbox[len(c.outbox)-Kept:]
 	}
@@ -176,15 +177,26 @@ func (c *Chat) due() bool {
 // Send seals a text message. When the key is due for replacing, a RequestKey goes first (both are returned, in order).
 func (c *Chat) Send(text string) ([]Outgoing, error) {
 	var out []Outgoing
+	startedRekey := false
+	prevSent := c.seq.Sent
+	prevUses := c.cur.uses
+	prevOutboxLen := len(c.outbox)
 	if c.due() {
 		o, err := c.startRekey()
 		if err != nil {
 			return nil, err
 		}
+		startedRekey = true
 		out = append(out, o)
 	}
 	o, err := c.send(text, nil)
 	if err != nil {
+		if startedRekey {
+			c.mine = nil
+			c.seq.Sent = prevSent
+			c.cur.uses = prevUses
+			c.outbox = c.outbox[:prevOutboxLen]
+		}
 		return nil, err
 	}
 	return append(out, o), nil
@@ -248,16 +260,34 @@ func (c *Chat) open(data []byte) (*tl.DecryptedMessageLayer, *chatKey, error) {
 // service messages this side answers with (Resend answers, AcceptKey, CommitKey, AbortKey), in order. A *Refused error drops just this
 // message; ErrBroken means the caller discards the chat.
 func (c *Chat) Receive(data []byte) ([]Event, []Outgoing, error) {
+	return c.receive(data, false, 0, nil)
+}
+
+// ReceiveEnvelope opens one sealed message from the peer and verifies the server-relayed envelope:
+// the outer random_id must equal the inner random_id, and text messages must satisfy CheckCommitment.
+func (c *Chat) ReceiveEnvelope(outerRandomID int64, commitment, data []byte) ([]Event, []Outgoing, error) {
+	return c.receive(data, true, outerRandomID, commitment)
+}
+
+func (c *Chat) receive(data []byte, checkEnv bool, outerRandomID int64, commitment []byte) ([]Event, []Outgoing, error) {
 	l, k, err := c.open(data)
 	if err != nil {
 		return nil, nil, err
 	}
-	if k == c.prev {
-		if c.prevLeft--; c.prevLeft <= 0 {
-			c.prev = nil
+	if checkEnv {
+		switch m := l.Message.(type) {
+		case *tl.DecryptedMessage:
+			if m.RandomID != outerRandomID {
+				return nil, nil, refuse("outer random_id %d does not match inner %d", outerRandomID, m.RandomID)
+			}
+			if !CheckCommitment(commitment, m.FrankingKey, c.Peer, c.Self, m.RandomID, m.Text) {
+				return nil, nil, refuse("franking commitment mismatch")
+			}
+		case *tl.DecryptedMessageService:
+			if m.RandomID != outerRandomID {
+				return nil, nil, refuse("outer random_id %d does not match inner %d", outerRandomID, m.RandomID)
+			}
 		}
-	} else {
-		k.uses++
 	}
 	var events []Event
 	var replies []Outgoing
@@ -268,6 +298,13 @@ func (c *Chat) Receive(data []byte) ([]Event, []Outgoing, error) {
 	case SeqBroken:
 		return nil, nil, ErrBroken
 	case SeqGap:
+		if k == c.prev {
+			if c.prevLeft--; c.prevLeft <= 0 {
+				c.prev = nil
+			}
+		} else {
+			k.uses++
+		}
 		c.held[l.OutSeqNo] = l
 		if len(c.held) > Kept {
 			return nil, nil, ErrBroken
@@ -284,6 +321,13 @@ func (c *Chat) Receive(data []byte) ([]Event, []Outgoing, error) {
 			replies = append(replies, o)
 		}
 		return nil, replies, nil
+	}
+	if k == c.prev {
+		if c.prevLeft--; c.prevLeft <= 0 {
+			c.prev = nil
+		}
+	} else {
+		k.uses++
 	}
 	for {
 		c.seq.Take()

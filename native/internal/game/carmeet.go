@@ -140,6 +140,15 @@ func (w *World) CmTick(nowMs int64) {
 		g.Snap = nowMs
 		w.cmBroadcast(netv2.CarMeetFields{Joins: w.cmJoins()}, nil)
 	}
+	if g.Phase == "creating" && g.pending != nil {
+		select {
+		case res := <-g.pending:
+			g.pending = nil
+			w.cmFinishCreate(nowMs, res)
+		default:
+		}
+		return
+	}
 	if g.Phase == "joining" && ((nowMs-g.End)&0xFFFFFFFF) < 0x80000000 {
 		starter := g.Starter
 		var joined []*Peer
@@ -164,34 +173,65 @@ func (w *World) CmTick(nowMs int64) {
 				xuids = append(xuids, q.Xuid)
 			}
 		}
-		name, template, err := "", "", fmt.Errorf("no session service")
-		if w.Sinks != nil && w.Sinks.Gamemode != nil {
-			name, template, err = w.Sinks.Gamemode(g.Type, xuids)
-		}
-		if err != nil {
-			w.Logf("CarMeet: could not create a game-mode session through the LSP: %v", err)
-			name = ""
-		}
-		if name == "" {
-			g.Phase, g.Type, g.Starter, g.Joined = "idle", 0, nil, omap.New[*Peer, int]()
-			w.cmBroadcast(netv2.CarMeetFields{InviteType: i64v(CMInviteNone)}, nil)
+		if w.Sinks == nil || w.Sinks.Gamemode == nil {
+			w.cmFinishCreate(nowMs, gmCreateResult{err: fmt.Errorf("no session service"), joined: joined})
 			return
 		}
-		g.Phase = "ready"
-		g.Session = &[2]string{name, template}
-		g.Reset = (nowMs + 30000) & 0xFFFFFFFF
-		for _, q := range joined {
-			if w.Hub != nil {
-				xuid, lobby := q.Xuid, name
-				w.Hub.Defer(func() { w.Hub.Assign[xuid] = lobby })
-			}
+		if !AsyncGamemode {
+			name, template, err := w.Sinks.Gamemode(g.Type, xuids)
+			w.cmFinishCreate(nowMs, gmCreateResult{name: name, template: template, err: err, joined: joined})
+			return
 		}
-		w.cmBroadcast(netv2.CarMeetFields{Session: &name, Template: &template}, nil)
-		for _, q := range joined {
-			w.Send(q, false, netv2.CarMeetSessionReady(name, template))
-		}
-		w.Logf("CarMeet: join window over (%d joined): session %s (%s) sent to %s", len(joined), name, template, owners(joined))
+		fn, gType := w.Sinks.Gamemode, g.Type
+		ch := make(chan gmCreateResult, 1)
+		g.pending = ch
+		go func() {
+			name, template, err := fn(gType, xuids)
+			ch <- gmCreateResult{name: name, template: template, err: err, joined: joined}
+		}()
 	}
+}
+
+func (w *World) cmFinishCreate(nowMs int64, res gmCreateResult) {
+	g := &w.Gm
+	if g.Phase != "creating" {
+		return
+	}
+	name, template, err := res.name, res.template, res.err
+	if err != nil {
+		w.Logf("CarMeet: could not create a game-mode session through the LSP: %v", err)
+		name = ""
+	}
+	if name == "" {
+		g.Phase, g.Type, g.Starter, g.Joined = "idle", 0, nil, omap.New[*Peer, int]()
+		w.cmBroadcast(netv2.CarMeetFields{InviteType: i64v(CMInviteNone)}, nil)
+		return
+	}
+	var joined []*Peer
+	for _, q := range res.joined {
+		if q.Connected {
+			joined = append(joined, q)
+		}
+	}
+	if len(joined) == 0 {
+		g.Phase, g.Type, g.Starter, g.Joined = "idle", 0, nil, omap.New[*Peer, int]()
+		w.cmBroadcast(netv2.CarMeetFields{InviteType: i64v(CMInviteNone)}, nil)
+		return
+	}
+	g.Phase = "ready"
+	g.Session = &[2]string{name, template}
+	g.Reset = (nowMs + 30000) & 0xFFFFFFFF
+	for _, q := range joined {
+		if w.Hub != nil {
+			xuid, lobby := q.Xuid, name
+			w.Hub.Defer(func() { w.Hub.Assign[xuid] = lobby })
+		}
+	}
+	w.cmBroadcast(netv2.CarMeetFields{Session: &name, Template: &template}, nil)
+	for _, q := range joined {
+		w.Send(q, false, netv2.CarMeetSessionReady(name, template))
+	}
+	w.Logf("CarMeet: join window over (%d joined): session %s (%s) sent to %s", len(joined), name, template, owners(joined))
 }
 
 // CmSessionReady handles MsgCarMeetSessionReady.
