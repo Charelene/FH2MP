@@ -78,6 +78,7 @@ type Peer struct {
 	Seen                                  map[int]struct{}
 	Connected                             bool
 	ClientCounter                         uint64
+	ServerCounter                         uint64
 	LastKeepalive                         float64
 	TimeSyncSeq                           int
 	ConsoleAcked                          bool
@@ -160,6 +161,7 @@ type Peer struct {
 	InvisibleLogged         bool
 	RepairNotified          map[int64]float64
 	NoticedAt               map[string]float64 // Message Center notices sent to this player by key (NotifyPlayer)
+	LmToasts                []*lmToast         // Last Man Standing pop-ups still being sent (lmtoast.go)
 	TopKmh                  float64
 	HardS, SoftS            float64
 	SpeedFlagged            map[string]struct{}

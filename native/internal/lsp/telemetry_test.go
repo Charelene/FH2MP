@@ -19,7 +19,7 @@ type telemHub struct {
 func (h *telemHub) Populations() (map[string][]string, bool) { return nil, false }
 func (h *telemHub) Control(string)                           {}
 func (h *telemHub) Query(cmd string) pyjson.Obj              { h.asked = append(h.asked, cmd); return h.reply }
-func (h *telemHub) Tools(string) string                      { return "" }
+func (h *telemHub) ControlThenQuery(c, q string) pyjson.Obj  { h.Control(c); return h.Query(q) }
 
 func TestTelemetryCheckStoresTheGameServersVerdict(t *testing.T) {
 	t.Setenv("FH2MP_ENV", "dev")

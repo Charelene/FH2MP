@@ -81,6 +81,16 @@ func (w *World) EndEvent(why string, keepLeader bool) {
 	w.Event = nil
 	w.PendingRace = nil
 	w.ModdedCars = false
+	if w.LastMan {
+		// the game type belongs to this event: the lobby's options go back to a normal race (end condition 3 out) for whoever sets up next
+		w.LastMan = false
+		w.applyMode()
+		for _, q := range w.Peers.Values() {
+			if q.Connected {
+				w.SendGameOptions(q, nil)
+			}
+		}
+	}
 	if !keepLeader {
 		former := w.Leader
 		if former == nil {
@@ -261,8 +271,8 @@ func (w *World) TagCollision(peer *Peer, k1, k2 carKey, oldA, newA, oldB, newB i
 		return nil
 	}
 	a, b := car(k1), car(k2)
-	if a == nil || b == nil || a == b || !ev.has(a) || !ev.has(b) {
-		w.LogEvery([2]any{"tag-unknown", peer.Owner}, 10.0, fmt.Sprintf("tag: collision from %d names unknown cars %s %s", peer.Addr.Port, k1.repr(), k2.repr()), diag.Info)
+	if !ev.has(peer) || a == nil || b == nil || a == b || !ev.has(a) || !ev.has(b) || (peer != a && peer != b) {
+		w.LogEvery([2]any{"tag-unknown", peer.Owner}, 10.0, fmt.Sprintf("tag: collision from %d names unknown or uninvolved cars %s %s", peer.Addr.Port, k1.repr(), k2.repr()), diag.Info)
 		return
 	}
 	haveA, haveB := tag.bucket(a), tag.bucket(b)
@@ -274,7 +284,7 @@ func (w *World) TagCollision(peer *Peer, k1, k2 carKey, oldA, newA, oldB, newB i
 			peer.Owner, a.Owner, oldA, newA, b.Owner, oldB, newB, haveA, haveB), diag.Info)
 		return
 	}
-	if (oldA == TagBucketIt) == (oldB == TagBucketIt) || maxInt(newA, newB) > TagBucketIt {
+	if (oldA == TagBucketIt) == (oldB == TagBucketIt) || maxInt(newA, newB) > TagBucketIt || minInt(newA, newB) < 0 {
 		w.Logf("tag: ignored collision %d->%d / %d->%d", oldA, newA, oldB, newB)
 		return
 	}
@@ -287,6 +297,19 @@ func (w *World) TagCollision(peer *Peer, k1, k2 carKey, oldA, newA, oldB, newB i
 		if itAfter == TagBucketIt {
 			tag.Mode = TagModes[RaceModeInfection]
 			w.Log("tag: the It car stayed It: this is Infection, not King")
+		}
+	}
+	if tag.Mode != nil {
+		if tag.Mode.Name == "King" {
+			if !((oldA == TagBucketIt && newA != TagBucketIt && newB == TagBucketIt) || (oldB == TagBucketIt && newB != TagBucketIt && newA == TagBucketIt)) {
+				w.Logf("tag: ignored non-King collision %d->%d / %d->%d", oldA, newA, oldB, newB)
+				return
+			}
+		} else if tag.Mode.Name == "Infection" {
+			if newA != TagBucketIt || newB != TagBucketIt {
+				w.Logf("tag: ignored non-Infection collision %d->%d / %d->%d", oldA, newA, oldB, newB)
+				return
+			}
 		}
 	}
 	w.TagAccount(tag, w.Mono())
@@ -567,6 +590,7 @@ func (w *World) AcceptRequestedOptions(peer *Peer) {
 	if et, err := gameopts.EndConditionType(size, payload); err == nil && et != nil {
 		w.FreeRoamEndCondition = int64(*et)
 	}
+	w.applyMode()
 	peer.GoptsPending = nil
 	rule, _ := gameopts.CarRule(w.GameOptions)
 	w.Logf("%d GameOptions accepted from race requester: class/PI (%d, %d, %d)", peer.Addr.Port, rule.Class, rule.Min, rule.Max)
@@ -908,6 +932,12 @@ func (w *World) ValidateEventCars() bool {
 	}
 	var wrong []*Peer
 	for _, q := range ev.People {
+		// A participant still in the event car select has not chosen its car yet: what its game last reported is the car it started with, and the shim puts the
+		// fixed class and PI of a car with swapped parts there only when the car is committed. The refusal is not final yet; it is judged after it leaves the
+		// select (EventPickJudgeSeconds, judgePicked). Judging it here dropped DebugFox 14 s before its car select ended (dev 2026-11-24 19:59:13).
+		if !ev.Begun && q.Connected && q.HasPlayerStatus && q.PlayerStatus == PlayerStatusCarSelect {
+			continue
+		}
 		if !w.EligibleForEvent(q, ev.CarRule) {
 			wrong = append(wrong, q)
 		}
@@ -951,6 +981,9 @@ func (w *World) StartEvent(leader *Peer) { w.StartEventWith(leader, nil) }
 // StartEventWith starts the event with participants chosen elsewhere (a Car Meet Showdown's racers, the leader first); nil = StartEvent's
 // choice.
 func (w *World) StartEventWith(leader *Peer, chosen []*Peer) {
+	if chosen == nil && w.lastManShort(leader) {
+		return
+	}
 	if !w.Roadtrip {
 		opt := w.GameOptions
 		if opt == nil {
@@ -964,6 +997,11 @@ func (w *World) StartEventWith(leader *Peer, chosen []*Peer) {
 			w.FreeRoamLaps = laps
 			if et, err := gameopts.EndConditionType(size, payload); err == nil && et != nil {
 				w.FreeRoamEndCondition = int64(*et)
+			}
+			w.applyMode()
+			if w.LastMan {
+				// the leader's game owns the options object and keeps its own laps end condition: take the ownership back so its copy takes the server's
+				w.ReleaseOptions(leader, "Last Man Standing: the server sets the end condition")
 			}
 			for _, q := range w.Peers.Values() {
 				if q.Connected {
@@ -1055,6 +1093,10 @@ func (w *World) StartEventWith(leader *Peer, chosen []*Peer) {
 		rule, _ := gameopts.CarRule(w.GameOptions)
 		ev.CarRule = &rule
 	}
+	if w.LastMan && !w.Roadtrip {
+		ev.LastMan = &LastManState{Out: map[*Peer]bool{}}
+		w.Logf("last man standing: event with %d racer(s), %d laps in the options, a warmup lap and then a %.0f s cycle; %d are kept", len(people), lastManLaps, lastManCycleSeconds, lastManKeep)
+	}
 	mode := -1
 	if w.Roadtrip && w.RtWinner >= 0 && w.RtGamedb != "" {
 		if m, ok := w.rtRaceMode(w.rtRace()); ok {
@@ -1084,7 +1126,7 @@ func (w *World) StartEventWith(leader *Peer, chosen []*Peer) {
 		}
 		w.Logf("event options: %d bits, header %010x: %s", size, payload.Field(0, 40), desc)
 	}
-	if !w.Roadtrip && TagModes[mode] == nil && gameopts.TeamsOn(w.GameOptions) {
+	if !w.Roadtrip && !w.LastMan && TagModes[mode] == nil && gameopts.TeamsOn(w.GameOptions) {
 		w.AssignTeams(people, "free roam, Teams: On")
 	}
 	if ev.Team == nil {
@@ -1093,6 +1135,9 @@ func (w *World) StartEventWith(leader *Peer, chosen []*Peer) {
 				w.SetPlayerTeam(q, 0)
 			}
 		}
+	}
+	if ev.LastMan != nil {
+		w.lastManAssignTeams(people)
 	}
 	if tm := TagModes[mode]; tm != nil {
 		seconds := tm.Seconds
@@ -1618,6 +1663,11 @@ func (w *World) CheckRaceEnd(now float64) {
 		return
 	}
 	w.StartResendTick(now)
+	if ev.LastMan != nil {
+		if !w.lastManTick(now) { // the stock end rules (first finisher + 30 s) would end an Elimination race early; they take over once the winner is known
+			return
+		}
+	}
 	if ev.Tag != nil {
 		var people []*Peer
 		for _, q := range ev.People {

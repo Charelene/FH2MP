@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fh2mp/internal/pyfmt"
@@ -88,6 +89,7 @@ type RateLimit struct {
 	clock func() float64
 	limit int
 	state map[any]rateState
+	gen   int64 // resetGen when state was last cleared
 }
 
 type rateState struct {
@@ -99,23 +101,14 @@ var start = time.Now()
 
 func monotonic() float64 { return time.Since(start).Seconds() }
 
-// NewRateLimit makes a limiter; clock nil = monotonic seconds, limit 0 = 2048 keys.
-var (
-	limitsMu sync.Mutex
-	limits   []*RateLimit
-)
+// resetGen counts ResetRateLimits calls; a limiter whose gen is behind clears its state on its next use. (A list of every limiter, kept for the reset,
+// held each game world's limiter after the world was gone.)
+var resetGen atomic.Int64
 
 // ResetRateLimits forgets what every limiter has suppressed (tests that replay a scenario in one process).
-func ResetRateLimits() {
-	limitsMu.Lock()
-	defer limitsMu.Unlock()
-	for _, r := range limits {
-		r.mu.Lock()
-		r.state = map[any]rateState{}
-		r.mu.Unlock()
-	}
-}
+func ResetRateLimits() { resetGen.Add(1) }
 
+// NewRateLimit makes a limiter; clock nil = monotonic seconds, limit 0 = 2048 keys.
 func NewRateLimit(clock func() float64, limit int) *RateLimit {
 	if clock == nil {
 		clock = monotonic
@@ -123,11 +116,7 @@ func NewRateLimit(clock func() float64, limit int) *RateLimit {
 	if limit == 0 {
 		limit = 2048
 	}
-	r := &RateLimit{clock: clock, limit: limit, state: map[any]rateState{}}
-	limitsMu.Lock()
-	limits = append(limits, r)
-	limitsMu.Unlock()
-	return r
+	return &RateLimit{clock: clock, limit: limit, state: map[any]rateState{}, gen: resetGen.Load()}
 }
 
 // Allow returns (write?, suppressed since the last written line).
@@ -135,6 +124,9 @@ func (r *RateLimit) Allow(key any, interval float64) (bool, int) {
 	now := r.clock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if g := resetGen.Load(); r.gen != g {
+		r.state, r.gen = map[any]rateState{}, g
+	}
 	st := r.state[key]
 	if now < st.next {
 		st.skipped++

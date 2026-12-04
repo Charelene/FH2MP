@@ -126,12 +126,30 @@ func (c *Core) xblSocial(r *Req, host, command, path string, body []byte, h http
 				}
 				o, _ := v.(pyjson.Obj)
 				l, _ := o.Get("userIds")
+				seenID := map[int64]bool{}
 				for _, x := range anyList(l) {
-					ids = append(ids, toInt(x))
+					id := toInt(x)
+					if seenID[id] {
+						continue
+					}
+					seenID[id] = true
+					ids = append(ids, id)
+					if len(ids) >= 100 {
+						break
+					}
 				}
 				s, _ := o.Get("settings")
+				seenSet := map[string]bool{}
 				for _, x := range anyList(s) {
-					wanted = append(wanted, pyjson.PyStr(x))
+					st := pyjson.PyStr(x)
+					if seenSet[st] {
+						continue
+					}
+					seenSet[st] = true
+					wanted = append(wanted, st)
+					if len(wanted) >= 32 {
+						break
+					}
 				}
 			}
 			short := make([]string, len(ids))
@@ -198,8 +216,17 @@ func (c *Core) xblSocial(r *Req, host, command, path string, body []byte, h http
 				}
 				o, _ := v.(pyjson.Obj)
 				l, _ := o.Get("users")
+				seen := map[int64]bool{}
 				for _, x := range anyList(l) {
-					ids = append(ids, toInt(x))
+					id := toInt(x)
+					if seen[id] {
+						continue
+					}
+					seen[id] = true
+					ids = append(ids, id)
+					if len(ids) >= 100 {
+						break
+					}
 				}
 			}
 			c.Debug(r, "social", fmt.Sprintf("  presence of %d user(s)", len(ids)))

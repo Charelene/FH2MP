@@ -47,15 +47,14 @@ func (o *Obj) Set(k string, v any) {
 
 // Opts are the dumps() options.
 type Opts struct {
-	Compact     bool // separators=(",", ":")
-	NoASCII     bool // ensure_ascii=False
-	SortKeys    bool
-	DefaultStr  bool // default=str for values of unknown type
-	Indent      int  // indent=N (0 = single line)
-	level       int
-	ItemSep     string
-	KeySep      string
-	allowNaNOff bool
+	Compact    bool // separators=(",", ":")
+	NoASCII    bool // ensure_ascii=False
+	SortKeys   bool
+	DefaultStr bool // default=str for values of unknown type
+	Indent     int  // indent=N (0 = single line)
+	level      int
+	ItemSep    string
+	KeySep     string
 }
 
 // Dumps is json.dumps(v, ...).
@@ -297,6 +296,7 @@ func parseValue(dec *json.Decoder) (any, error) {
 		switch t {
 		case '{':
 			obj := Obj{}
+			var seen map[string]int
 			for dec.More() {
 				kt, err := dec.Token()
 				if err != nil {
@@ -306,7 +306,16 @@ func parseValue(dec *json.Decoder) (any, error) {
 				if err != nil {
 					return nil, err
 				}
-				obj.Set(kt.(string), v)
+				k := kt.(string)
+				if idx, dup := seen[k]; dup {
+					obj[idx].V = v
+				} else {
+					if seen == nil {
+						seen = make(map[string]int)
+					}
+					seen[k] = len(obj)
+					obj = append(obj, Pair{k, v})
+				}
 			}
 			if _, err := dec.Token(); err != nil {
 				return nil, err

@@ -317,11 +317,12 @@ func (w *World) Tick() {
 	if w.Leader != nil && !w.Private && w.Event == nil && w.PendingRace == nil && now-w.LeaderSince > LeaderSetupSeconds {
 		former := w.Leader
 		w.SetLeader(nil, "setup abandoned")
+		w.LastMan = false // the abandoned event's game type goes with it (lastman.go)
 		w.ReleaseOptions(former, "setup abandoned")
 	}
 	carMeetHere := w.Carmeet
 	for _, q := range w.Peers.Values() {
-		carMeetHere = carMeetHere || q.LobbyType == LobbyTypeCarMeet
+		carMeetHere = carMeetHere || isCarMeetType(q.LobbyType)
 	}
 	if carMeetHere {
 		w.CmTick(w.NowMs())
@@ -354,6 +355,8 @@ func (w *World) Tick() {
 			w.PendingRace = nil
 			if leader.Connected {
 				w.StartEvent(leader)
+			} else {
+				w.LastMan = false
 			}
 		}
 	}

@@ -25,7 +25,7 @@ func newTrustRig(t *testing.T, dir string) *trustRig {
 	r := &trustRig{t: t, clk: &fakeClock{t: 1000}, dir: dir}
 	cat, err := catalog.Load()
 	if err != nil {
-		t.Skip("catalog not available:", err)
+		t.Fatal("the embedded catalog does not load:", err)
 	}
 	out := NewLogOut(func(chunk string) error {
 		r.log = append(r.log, strings.Split(strings.TrimRight(chunk, "\n"), "\n")...)

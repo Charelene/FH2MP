@@ -40,7 +40,8 @@ jobs:
       # The same checks and image as ci.yml (release/ci.sh); publish.sh only tags commits whose ci.yml run passed, so this is the last word,
       # not the first.
       - uses: ./.github/actions/ci-image
-      - run: release/ci.sh --container go unit
+      # `all` is go, unit and shim once; the shim job below only builds, so it does not run the shim checks again.
+      - run: release/ci.sh --container all
 
   shim:
     needs: check
@@ -48,10 +49,6 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: ./.github/actions/ci-image
-      - run: release/ci.sh --container shim
-        timeout-minutes: 10
-      - run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"      # back to the runner's user for the build
       # the runner image usually has mingw already; the apt mirror has hung here, so install only if missing, with timeouts
       - run: command -v x86_64-w64-mingw32-gcc || sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y gcc-mingw-w64-x86-64
         timeout-minutes: 5
@@ -62,10 +59,12 @@ jobs:
         with: { name: shim-unsigned, path: dist/*.zip }
 
   # FH2MP.dll is built with mingw on Linux; the signing action runs on Windows, so the zip is unpacked, signed and packed again here.
+  # Only tag pushes sign and publish; workflow_dispatch runs check + unsigned shim build as a dry run.
   shim-sign:
     needs: shim
-    runs-on: windows-2022
-    env: { AZURE_CLIENT_ID: "${{ secrets.AZURE_CLIENT_ID }}" }
+    if: github.event_name == 'push'
+    runs-on: windows-2025
+    environment: release              # required reviewers gate both Azure signing and GitHub publishing
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -73,11 +72,10 @@ jobs:
       - name: unpack
         shell: pwsh
         run: Expand-Archive -Path (Get-Item in\*.zip).FullName -DestinationPath pkg
-      # Azure Artifact Signing, skipped while the secrets are not set. Secrets: AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET (an app
-      # registration with the "Artifact Signing Certificate Profile Signer" role); variables: AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT,
-      # AZURE_SIGNING_PROFILE.
+      # Azure Artifact Signing, required: without the secrets this job fails, and the next step fails unless the DLL carries a valid signature,
+      # so the release never ships an unsigned FH2MP.dll. Secrets: AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET (an app registration
+      # with the "Artifact Signing Certificate Profile Signer" role); variables: AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE.
       - name: sign FH2MP.dll
-        if: env.AZURE_CLIENT_ID != ''
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -90,6 +88,12 @@ jobs:
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+      - name: check the signature
+        shell: pwsh
+        run: |
+          $s = Get-AuthenticodeSignature pkg\fh2-mods\FH2MP.dll
+          $s | Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate
+          if ($s.Status -ne 'Valid') { throw "FH2MP.dll: signature is $($s.Status)" }
       - name: pack
         shell: pwsh
         run: |
@@ -101,7 +105,7 @@ jobs:
 
   publish:
     needs: [check, shim-sign]
-    if: ${{ !failure() && !cancelled() }}         # a release that carries its shim skips the shim jobs
+    if: ${{ github.event_name == 'push' && !failure() && !cancelled() }} # a release that carries its shim skips the shim jobs
     runs-on: ubuntu-22.04
     permissions: { contents: write }
     environment: release              # add required reviewers to this environment in the repository settings to gate signing + publishing

@@ -8,11 +8,16 @@ type Seq struct {
 	Received int // messages this side took, in order, from the peer
 }
 
+// Peek returns in_seq_no and out_seq_no of the next message without advancing Sent.
+func (s *Seq) Peek() (in, out int) {
+	r := int(s.Role)
+	return 2*s.Received + (1 - r), 2*s.Sent + r
+}
+
 // Next is in_seq_no and out_seq_no of the next message this side sends, and counts it as sent:
 // out_seq_no = 2*sent + r, in_seq_no = 2*received + (1 - r).
 func (s *Seq) Next() (in, out int) {
-	r := int(s.Role)
-	in, out = 2*s.Received+(1-r), 2*s.Sent+r
+	in, out = s.Peek()
 	s.Sent++
 	return in, out
 }

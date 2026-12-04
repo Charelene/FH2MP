@@ -349,6 +349,11 @@ func ParseLiveryUpload(body []byte) *LiveryUpload {
 	}
 	n := int(binary.BigEndian.Uint32(body))
 	name := pyfmt.DecodeReplace(slice(body, 4, 4+n))
+	// the same name limit as a layer group (the Python server took any length: the 5000-byte name of testdata/ugc.json livery 6 is refused now)
+	if len(name) > 4096 {
+		log.Warn(fmt.Sprintf("UpdateLivery body (%d bytes) refused: name of %d bytes (limit 4096)", len(body), len(name)))
+		return nil
+	}
 	cb := slice(body, 4+n, 4+n+6)
 	if len(cb) < 6 {
 		return fail(6)
@@ -499,12 +504,49 @@ func (s *Store) BlobCreate(owner int64, name string, total int64) (int64, error)
 
 // BlobWrite writes a chunk at offset into a blob of owner and returns the number of bytes received so far (ok=false for an unknown id or somebody
 // else's blob). finish converts the completed blob before it counts as complete.
+//
+// A chunk that completes the blob is converted (finish) and compressed outside the write lock: for a photo or a large livery that takes seconds,
+// and every other writer of the LSP waited for it (prod 2026-11-26: UpdateLivery 10.5 s). The completed blob is then stored in a short second
+// transaction, only if nothing changed the blob in between; otherwise the chunk is written again from the start.
 func (s *Store) BlobWrite(blobID, offset int64, data []byte, owner int64, finish func([]byte) []byte) (int64, bool, error) {
 	if offset < 0 || len(data) > MaxChunk {
 		return 0, false, limitf("bad upload chunk (offset %d, %d bytes, limit %d per chunk) for blob %d", offset, len(data), MaxChunk, blobID)
 	}
+	for attempt := 1; ; attempt++ {
+		got, found, last, err := s.blobWriteChunk(blobID, offset, data, owner, finish)
+		if err != nil || last == nil {
+			return got, found && err == nil, err
+		}
+		final := last.buf
+		if finish != nil {
+			final = finish(final)
+		}
+		stored, err := s.blobComplete(blobID, owner, last, final, Pack(final))
+		if err != nil {
+			return 0, false, err
+		}
+		if stored {
+			return last.uploaded, true, nil
+		}
+		if attempt == 3 {
+			return 0, false, fmt.Errorf("blob %d: another write changed it while its last chunk was being stored, %d times", blobID, attempt)
+		}
+	}
+}
+
+// blobLast is a chunk that completes its blob: the blob as it was read (raw column and received count) and with the chunk in it.
+type blobLast struct {
+	base     []byte
+	received int64
+	buf      []byte
+	uploaded int64
+}
+
+// blobWriteChunk writes a chunk that does not complete the blob; for one that does it writes nothing and returns the blob with the chunk in it.
+func (s *Store) blobWriteChunk(blobID, offset int64, data []byte, owner int64, finish func([]byte) []byte) (int64, bool, *blobLast, error) {
 	var got int64
 	var found bool
+	var last *blobLast
 	err := s.DB.Do(func(t *db.Tx) error {
 		r, err := t.One("SELECT data, total_size, received FROM ugc_blobs WHERE id=? AND owner=?", blobID, owner)
 		if err != nil || r == nil {
@@ -515,10 +557,12 @@ func (s *Store) BlobWrite(blobID, offset int64, data []byte, owner int64, finish
 			got, found = received, true // a repeated last chunk: the stored blob is already converted
 			return nil
 		}
-		if offset+int64(len(data)) > min(total, MaxBlobSize) {
+		capLimit := min(total, MaxBlobSize)
+		if offset < 0 || capLimit < 0 || offset > capLimit || int64(len(data)) > capLimit-offset {
 			return limitf("upload chunk beyond the declared size (blob %d: offset %d + %d bytes, declared %d)", blobID, offset, len(data), total)
 		}
-		cur, err := Unpack(r.Bytes("data"))
+		raw := r.Bytes("data")
+		cur, err := Unpack(raw)
 		if err != nil {
 			return err
 		}
@@ -530,33 +574,46 @@ func (s *Store) BlobWrite(blobID, offset int64, data []byte, owner int64, finish
 			buf = append(buf, make([]byte, end-int64(len(buf)))...)
 		}
 		copy(buf[offset:], data)
-		done := int64(len(buf)) >= total
-		uploaded := int64(len(buf))
-		if done && finish != nil {
-			buf = finish(buf)
-			if int64(len(buf)) != uploaded {
-				if _, err := t.Exec("UPDATE ugc_blobs SET total_size=? WHERE id=? AND owner=?", len(buf), blobID, owner); err != nil {
-					return err
-				}
-				if _, err := t.Exec("UPDATE ugc_files SET payload_size=? WHERE blob_id=?", len(buf), blobID); err != nil {
-					return err
-				}
-			}
+		if int64(len(buf)) >= total {
+			last = &blobLast{base: append([]byte(nil), raw...), received: received, buf: buf, uploaded: int64(len(buf))}
+			return nil
 		}
-		stored := PackStored(buf)
-		if done {
-			stored = Pack(buf)
-		}
-		res, err := t.Exec("UPDATE ugc_blobs SET data=?, received=? WHERE id=? AND owner=?", stored, len(buf), blobID, owner)
+		res, err := t.Exec("UPDATE ugc_blobs SET data=?, received=? WHERE id=? AND owner=?", PackStored(buf), len(buf), blobID, owner)
 		if err != nil {
 			return err
 		}
 		if res.RowsAffected > 0 {
-			got, found = uploaded, true
+			got, found = int64(len(buf)), true
 		}
 		return nil
 	})
-	return got, found && err == nil, err
+	return got, found, last, err
+}
+
+// blobComplete stores the completed blob (final, already packed as stored) when the blob is still what blobWriteChunk read; false when it changed.
+func (s *Store) blobComplete(blobID, owner int64, last *blobLast, final, stored []byte) (bool, error) {
+	done := false
+	err := s.DB.Do(func(t *db.Tx) error {
+		r, err := t.One("SELECT data, received FROM ugc_blobs WHERE id=? AND owner=?", blobID, owner)
+		if err != nil || r == nil || r.Int("received") != last.received || !bytes.Equal(r.Bytes("data"), last.base) {
+			return err
+		}
+		if int64(len(final)) != last.uploaded {
+			if _, err := t.Exec("UPDATE ugc_blobs SET total_size=? WHERE id=? AND owner=?", len(final), blobID, owner); err != nil {
+				return err
+			}
+			if _, err := t.Exec("UPDATE ugc_files SET payload_size=? WHERE blob_id=?", len(final), blobID); err != nil {
+				return err
+			}
+		}
+		res, err := t.Exec("UPDATE ugc_blobs SET data=?, received=? WHERE id=? AND owner=?", stored, len(final), blobID, owner)
+		if err != nil {
+			return err
+		}
+		done = res.RowsAffected > 0
+		return nil
+	})
+	return done, err
 }
 
 // BlobChunk is a piece of a blob.
@@ -578,11 +635,14 @@ func (s *Store) BlobRead(blobID, offset, size int64) (*BlobChunk, error) {
 	}
 	a := min(max(offset, 0), int64(len(data)))
 	z := int64(len(data))
-	if size != 0 {
-		z = min(a+size, z)
+	if size < 0 {
+		size = 0
+	}
+	if size > 0 && size < z-a {
+		z = a + size
 	}
 	chunk := data[a:z]
-	return &BlobChunk{chunk, offset+int64(len(chunk)) >= int64(len(data)), len(data)}, nil
+	return &BlobChunk{chunk, a+int64(len(chunk)) >= int64(len(data)), len(data)}, nil
 }
 
 // ContentBlob is the blob behind a Content.Upload/DownloadContent id: a photo's (or replay's) storefront file id names its blob; any other id is a
@@ -649,10 +709,11 @@ func (s *Store) VersionedCreate(kind string, owner int64, name string, carID *in
 	if carID != nil {
 		car = *carID
 	}
+	packedThumb := Pack(thumb) // compressed before the write lock is taken
 	var id int64
 	err = s.DB.Do(func(t *db.Tx) error {
 		res, err := t.Exec("INSERT INTO ugc_versioned (kind, car_id, name, creator, layers, data, thumb, thumb_small, parts, tuning, refs, created) "+
-			"VALUES (?,?,?,?,?,?,?,?,?,?,1,?)", kind, car, name, owner, layers, packed, Pack(thumb), Pack(thumb), p, tu, float64(time.Now().UnixNano())/1e9)
+			"VALUES (?,?,?,?,?,?,?,?,?,?,1,?)", kind, car, name, owner, layers, packed, packedThumb, packedThumb, p, tu, float64(time.Now().UnixNano())/1e9)
 		id = res.LastID
 		return err
 	})
@@ -696,13 +757,14 @@ func (s *Store) VersionedGet(vid int64) (*Versioned, error) {
 // VersionedSetData replaces the data; creator != 0 restricts it to the item's creator. Returns the rows changed.
 func (s *Store) VersionedSetData(vid int64, data []byte, creator int64) (int64, error) {
 	var n int64
+	packed := Pack(data) // compressed before the write lock is taken
 	err := s.DB.Do(func(t *db.Tx) error {
 		var res db.Result
 		var err error
 		if creator == 0 {
-			res, err = t.Exec("UPDATE ugc_versioned SET data=? WHERE id=?", Pack(data), vid)
+			res, err = t.Exec("UPDATE ugc_versioned SET data=? WHERE id=?", packed, vid)
 		} else {
-			res, err = t.Exec("UPDATE ugc_versioned SET data=? WHERE id=? AND creator=?", Pack(data), vid, creator)
+			res, err = t.Exec("UPDATE ugc_versioned SET data=? WHERE id=? AND creator=?", packed, vid, creator)
 		}
 		n = res.RowsAffected
 		return err
@@ -713,13 +775,14 @@ func (s *Store) VersionedSetData(vid int64, data []byte, creator int64) (int64, 
 // VersionedSetThumbs replaces the thumbnails; creator != 0 restricts it to the item's creator.
 func (s *Store) VersionedSetThumbs(vid int64, big, small []byte, creator int64) (int64, error) {
 	var n int64
+	pb, ps := Pack(big), Pack(small) // compressed before the write lock is taken
 	err := s.DB.Do(func(t *db.Tx) error {
 		var res db.Result
 		var err error
 		if creator == 0 {
-			res, err = t.Exec("UPDATE ugc_versioned SET thumb=?, thumb_small=? WHERE id=?", Pack(big), Pack(small), vid)
+			res, err = t.Exec("UPDATE ugc_versioned SET thumb=?, thumb_small=? WHERE id=?", pb, ps, vid)
 		} else {
-			res, err = t.Exec("UPDATE ugc_versioned SET thumb=?, thumb_small=? WHERE id=? AND creator=?", Pack(big), Pack(small), vid, creator)
+			res, err = t.Exec("UPDATE ugc_versioned SET thumb=?, thumb_small=? WHERE id=? AND creator=?", pb, ps, vid, creator)
 		}
 		n = res.RowsAffected
 		return err
@@ -773,10 +836,11 @@ func ptr(p *int64) any {
 // FileCreate lists a file in the storefront and returns its id.
 func (s *Store) FileCreate(f FileSpec) (int64, error) {
 	var id int64
+	preview := Pack(f.Preview) // compressed before the write lock is taken
 	err := s.DB.Do(func(t *db.Tx) error {
 		res, err := t.Exec("INSERT INTO ugc_files (kind, type, owner, title, description, created, payload_size, preview, versioned_id, blob_id, "+
 			"car_id, make_id, model_id, class_id, keyword1, keyword2, env, track, pi) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-			f.Kind, f.Type, f.Owner, trunc(f.Title, 33), trunc(f.Description, 513), float64(time.Now().UnixNano())/1e9, f.PayloadSize, Pack(f.Preview),
+			f.Kind, f.Type, f.Owner, trunc(f.Title, 33), trunc(f.Description, 513), float64(time.Now().UnixNano())/1e9, f.PayloadSize, preview,
 			ptr(f.VersionedID), ptr(f.BlobID), ptr(f.CarID), ptr(f.MakeID), ptr(f.ModelID), ptr(f.ClassID), f.Keyword1, f.Keyword2, ptr(f.Env), ptr(f.Track), ptr(f.PI))
 		id = res.LastID
 		return err
@@ -885,8 +949,25 @@ func (s *Store) Bump(fid int64, column string) error {
 	})
 }
 
-// RecordAction counts column of file fid once for this player and action ("download"/"like"); false for a repeat, the file's own creator or an
-// unknown / removed file.
+// ServedWindow: a fetch of a design's data within this long after the server handed that design to the player outside the storefront (a Drivatar
+// wearing its owner's livery and tune, the pause menu's featured tile) is that game feature loading it, not the player downloading it.
+const ServedWindow = 6 * 3600
+
+// MarkServed notes that the player was just handed these versioned items outside the storefront, so the fetches the game makes for them next
+// are not counted as downloads (RecordAction). Each hand-out restarts its window.
+func (s *Store) MarkServed(xuid int64, vids []int64) error {
+	if len(vids) == 0 {
+		return nil
+	}
+	return s.DB.Do(func(t *db.Tx) error {
+		_, err := t.Exec("INSERT INTO ugc_actions (file_id, xuid, action, at) SELECT id, ?, 'served', ? FROM ugc_files WHERE versioned_id = ANY(?::bigint[]) "+
+			"AND removed=0 ON CONFLICT (file_id, xuid, action) DO UPDATE SET at = EXCLUDED.at", xuid, float64(time.Now().UnixNano())/1e9, vids)
+		return err
+	})
+}
+
+// RecordAction counts column of file fid once for this player and action ("download"/"like"); false for a repeat, the file's own creator, an
+// unknown / removed file, or a download of a design the server handed the player outside the storefront in the last ServedWindow (MarkServed).
 func (s *Store) RecordAction(fid, xuid int64, action, column string) (bool, error) {
 	if (action != "download" && action != "like") || (column != "downloads" && column != "likes") {
 		panic("ugc: action " + action + " / column " + column)
@@ -897,7 +978,14 @@ func (s *Store) RecordAction(fid, xuid int64, action, column string) (bool, erro
 		if err != nil || f == nil || f.Int("owner") == xuid {
 			return err
 		}
-		res, err := t.Exec("INSERT INTO ugc_actions (file_id, xuid, action, at) VALUES (?,?,?,?) ON CONFLICT DO NOTHING", fid, xuid, action, float64(time.Now().UnixNano())/1e9)
+		now := float64(time.Now().UnixNano()) / 1e9
+		if action == "download" {
+			served, err := t.One("SELECT 1 FROM ugc_actions WHERE file_id=? AND xuid=? AND action='served' AND at >= ?", fid, xuid, now-ServedWindow)
+			if err != nil || served != nil {
+				return err
+			}
+		}
+		res, err := t.Exec("INSERT INTO ugc_actions (file_id, xuid, action, at) VALUES (?,?,?,?) ON CONFLICT DO NOTHING", fid, xuid, action, now)
 		if err != nil || res.RowsAffected == 0 {
 			return err
 		}
@@ -962,64 +1050,71 @@ func (s *Store) Count(kind string) (int64, error) {
 	return r.IntAt(0), nil
 }
 
-// Recompress packs every stored blob that is still raw. Returns (bytes before, bytes after) of the rows that were rewritten.
+// Recompress packs every stored blob that is still raw. Returns (bytes before, bytes after) of the rows that were rewritten. Only raw rows are
+// read (the query skips the packed ones), each is compressed without the write lock and written in its own short transaction, and a row that
+// changed in between is left for the next start (the LSP used to read every blob inside one write transaction at each start: 29.6 s on prod,
+// 2026-11-29).
 func (s *Store) Recompress() (before, after int64, err error) {
-	err = s.DB.Do(func(t *db.Tx) error {
-		for _, tc := range []struct {
-			table string
-			cols  []string
-		}{{"ugc_blobs", []string{"data"}}, {"ugc_versioned", []string{"data", "thumb", "thumb_small"}}, {"ugc_files", []string{"preview"}}} {
-			rows, err := t.Query(fmt.Sprintf("SELECT id, %s FROM %s", strings.Join(tc.cols, ", "), tc.table))
+	for _, tc := range []struct {
+		table string
+		cols  []string
+	}{{"ugc_blobs", []string{"data"}}, {"ugc_versioned", []string{"data", "thumb", "thumb_small"}}, {"ugc_files", []string{"preview"}}} {
+		for _, col := range tc.cols {
+			rows, err := s.DB.Query(fmt.Sprintf("SELECT id, %s FROM %s WHERE length(%s) > 0 AND substring(%s from 1 for 3) <> ?", col, tc.table, col, col), Magic)
 			if err != nil {
-				return err
+				return before, after, err
 			}
 			for i := range rows {
-				r := &rows[i]
-				for _, col := range tc.cols {
-					v := r.Bytes(col)
-					if len(v) == 0 {
-						continue
+				v := rows[i].Bytes(col)
+				nv := Pack(v)
+				err := s.DB.Do(func(t *db.Tx) error {
+					res, err := t.Exec(fmt.Sprintf("UPDATE %s SET %s=? WHERE id=? AND %s=?", tc.table, col, col), nv, rows[i].Int("id"), v)
+					if err == nil && res.RowsAffected > 0 {
+						before += int64(len(v))
+						after += int64(len(nv))
 					}
-					if len(v) >= 3 && bytes.Equal(v[:3], Magic) {
-						continue
-					}
-					nv := Pack(v)
-					if _, err := t.Exec(fmt.Sprintf("UPDATE %s SET %s=? WHERE id=?", tc.table, col), nv, r.Int("id")); err != nil {
-						return err
-					}
-					before += int64(len(v))
-					after += int64(len(nv))
+					return err
+				})
+				if err != nil {
+					return before, after, err
 				}
 			}
 		}
-		return nil
-	})
-	return
+	}
+	return before, after, nil
 }
 
-// RepairLiveries drops the stale 13-byte prefix from livery rows stored by the first parser. Returns the number of rows fixed.
+// RepairLiveries drops the stale 13-byte prefix from livery rows stored by the first parser. Returns the number of rows fixed. The rows are read
+// and unpacked without the write lock; each fix is written in its own short transaction, unless the row changed in between.
 func (s *Store) RepairLiveries() (int, error) {
+	rows, err := s.DB.Query("SELECT id, data FROM ugc_versioned WHERE kind='livery' AND data IS NOT NULL")
+	if err != nil {
+		return 0, err
+	}
 	n := 0
-	err := s.DB.Do(func(t *db.Tx) error {
-		rows, err := t.Query("SELECT id, data FROM ugc_versioned WHERE kind='livery' AND data IS NOT NULL")
+	for i := range rows {
+		raw := rows[i].Bytes("data")
+		old, err := Unpack(raw)
 		if err != nil {
-			return err
+			return n, err
 		}
-		for i := range rows {
-			old, err := Unpack(rows[i].Bytes("data"))
-			if err != nil {
-				return err
-			}
-			if nw := StripLiveryPrefix(old); !bytes.Equal(nw, old) {
-				if _, err := t.Exec("UPDATE ugc_versioned SET data=? WHERE id=?", Pack(nw), rows[i].Int("id")); err != nil {
-					return err
-				}
+		nw := StripLiveryPrefix(old)
+		if bytes.Equal(nw, old) {
+			continue
+		}
+		packed := Pack(nw)
+		err = s.DB.Do(func(t *db.Tx) error {
+			res, err := t.Exec("UPDATE ugc_versioned SET data=? WHERE id=? AND data=?", packed, rows[i].Int("id"), raw)
+			if err == nil && res.RowsAffected > 0 {
 				n++
 			}
+			return err
+		})
+		if err != nil {
+			return n, err
 		}
-		return nil
-	})
-	return n, err
+	}
+	return n, nil
 }
 
 // RepairPhotos converts completed photo uploads that are not 1920x1080 yet. Returns the number of photos rewritten.
@@ -1039,8 +1134,9 @@ func (s *Store) RepairPhotos() (int, error) {
 		if bytes.Equal(nw, old) {
 			continue
 		}
+		packed := Pack(nw) // compressed before the write lock is taken
 		err = s.DB.Do(func(t *db.Tx) error {
-			if _, err := t.Exec("UPDATE ugc_blobs SET data=?, total_size=?, received=? WHERE id=?", Pack(nw), len(nw), len(nw), rows[i].Int("bid")); err != nil {
+			if _, err := t.Exec("UPDATE ugc_blobs SET data=?, total_size=?, received=? WHERE id=?", packed, len(nw), len(nw), rows[i].Int("bid")); err != nil {
 				return err
 			}
 			_, err := t.Exec("UPDATE ugc_files SET payload_size=? WHERE id=?", len(nw), rows[i].Int("fid"))

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"unicode/utf16"
@@ -62,14 +63,14 @@ var ErrNotMinidump = errors.New("not a minidump")
 type reader []byte
 
 func (b reader) u32(off uint64) (uint32, bool) {
-	if off+4 > uint64(len(b)) {
+	if len(b) < 4 || off > uint64(len(b))-4 {
 		return 0, false
 	}
 	return binary.LittleEndian.Uint32(b[off:]), true
 }
 
 func (b reader) u64(off uint64) (uint64, bool) {
-	if off+8 > uint64(len(b)) {
+	if len(b) < 8 || off > uint64(len(b))-8 {
 		return 0, false
 	}
 	return binary.LittleEndian.Uint64(b[off:]), true
@@ -267,7 +268,7 @@ func ShortName(name string) string {
 // Qword reads 8 bytes of captured memory.
 func (d *Dump) Qword(addr uint64) (uint64, bool) {
 	for _, r := range d.Ranges {
-		if addr >= r.Start && addr-r.Start+8 <= uint64(len(r.Data)) {
+		if addr >= r.Start && len(r.Data) >= 8 && addr-r.Start <= uint64(len(r.Data))-8 {
 			return binary.LittleEndian.Uint64(r.Data[addr-r.Start:]), true
 		}
 	}
@@ -303,7 +304,11 @@ func (d *Dump) StackModules(n, limit int) []uint64 {
 	}
 	var out []uint64
 	for i := 0; i < limit && len(out) < n; i++ {
-		v, ok := d.Qword(rsp + uint64(8*i))
+		delta := uint64(8 * i)
+		if delta > math.MaxUint64-rsp {
+			break
+		}
+		v, ok := d.Qword(rsp + delta)
 		if !ok {
 			break
 		}

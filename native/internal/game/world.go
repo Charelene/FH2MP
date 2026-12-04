@@ -211,6 +211,26 @@ type Event struct {
 	GoMs                 uint64         // the start time MsgStartRace carried; a resend carries the same one
 	RaceHeard            map[*Peer]bool // participants that sent a score message since the start (they have the start message)
 	StartResends         int            // resend rounds done (StartResendSeconds)
+	LastMan              *LastManState  // Last Man Standing: the end rule state (lastman.go); nil in every other event
+}
+
+// RandomServerCounter uses a fresh cryptographically random handshake counter per peer (replay_test sets it false for frozen traces).
+var RandomServerCounter = true
+
+// AsyncGamemode runs Sinks.Gamemode off the tick goroutine so slow LSP responses do not stall workers (replay_test sets it false for deterministic traces).
+var AsyncGamemode = true
+
+// PeerRelayHistoryCap bounds total stored object history entries per peer across all ObjKeys; half-open peers have a tighter cap.
+const (
+	PeerRelayHistoryCap     = 16000
+	HalfOpenRelayHistoryCap = 512
+)
+
+type gmCreateResult struct {
+	name     string
+	template string
+	err      error
+	joined   []*Peer
 }
 
 // Gm is the Car Meet game-mode invite state.
@@ -223,6 +243,7 @@ type Gm struct {
 	Session *[2]string
 	Reset   int64
 	Snap    int64
+	pending chan gmCreateResult
 }
 
 // RtCand is the Road Trip vote: 3 locations, 4 events each, a class per location, minimum players.
@@ -258,8 +279,9 @@ type rxState struct {
 
 // World is one lobby: the peers of one world with their own race / Road Trip state (= fh2mp_server.Server).
 type World struct {
-	standinApplied bool // the last CheckParts put a stand-in car in place of a custom car (objhandle keeps the real version)
-	addonApplied   bool // the last CheckParts put a stock part in place of an add-on's (objhandle keeps the real version)
+	standinApplied bool          // the last CheckParts put a stand-in car in place of a custom car (objhandle keeps the real version)
+	addonReal      *relayVariant // with addonApplied: the version the others who have the add-on get when it is not the object as sent (an event repair that keeps the lightbar)
+	addonApplied   bool          // the last CheckParts put a stock part in place of an add-on's (objhandle keeps the real version)
 	Tag            string
 	Out            *LogOut
 	Clk            Clock
@@ -273,6 +295,7 @@ type World struct {
 	IsIdle         bool
 	Carmeet        bool
 	Roadtrip       bool
+	Island         bool // a Storm Island world (session type 4..6): only island sessions join it, and it tells its players their island type
 
 	VisibilityChecked               float64
 	RtState                         int
@@ -333,7 +356,11 @@ type World struct {
 	FreeRoamLaps         int64
 	FreeRoamEndCondition int64
 	Event                *Event
-	ModdedCars           bool // the leader allowed car packs' own cars in the pending or running event (eventopts.go)
+	ModdedCars           bool            // the leader allowed car packs' own cars in the pending or running event (eventopts.go)
+	LastMan              bool            // the leader picked Last Man Standing for the pending or running event (lastman.go)
+	lmFinalLaps          uint64          // the lap count of the final lap while Last Man Standing runs its final, 0 outside it (lastman.go)
+	lastManPrev          *lmSavedOptions // the leader's own laps and teams before Last Man Standing wrote its options (lastman.go)
+	lmToastSeq           uint32          // the id of the last Last Man Standing pop-up
 
 	raceClock    [2]int64
 	raceProgress struct {
@@ -844,8 +871,13 @@ func (w *World) FlushPeer(peer *Peer) {
 			j++
 		}
 		if n := netv2.HeaderBits/8 + (size+7)/8; n > GameMaxDatagramBytes { // only a single message can get there (MaxPacketBytes is below it)
-			w.LogEvery([2]any{"oversize-datagram", peer.Addr}, 60, fmt.Sprintf("%d a datagram of %d bytes (%d message(s), the first of type %d and %d bits) goes to owner %d xuid %#x; the game disconnects on more than %d (reason 0x80600007, Connection::ReadPacketHeader game+0x17672b0); sent as it is",
+			w.LogEvery([2]any{"oversize-datagram", peer.Addr}, 60, fmt.Sprintf("%d a datagram of %d bytes (%d message(s), the first of type %d and %d bits) goes to owner %d xuid %#x; the game disconnects on more than %d (reason 0x80600007, Connection::ReadPacketHeader game+0x17672b0); dropped",
 				peer.Addr.Port, n, j-i, out[i].Type(), out[i].N, peer.Owner, peer.Xuid, GameMaxDatagramBytes), diag.Warn)
+			i = j
+			if i >= len(out) {
+				return
+			}
+			continue
 		}
 		pid := uint16(netv2.UnreliableID)
 		if reliableNow {

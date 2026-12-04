@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds shim/build/FH2MP.dll (mingw-w64, KERNEL32 only): the FH2MP mod for the FH2 Mod Platform, installed as fh2-mods\FH2MP.dll.
+# Builds shim/build/FH2MP.dll (mingw-w64; it imports KERNEL32, USER32 for wsprintf, and the C runtime's mem* and math functions, with no CRT
+# start-up code): the FH2MP mod for the FH2 Mod Platform, installed as fh2-mods\FH2MP.dll.
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build
@@ -19,9 +20,9 @@ if [ "${1:-}" = debug ]; then
 # debugger and no tracer. For one player's own install (docs/diag.md), not for release. It keeps the release version on purpose: a "-debug" version is
 # only left alone by a dev launcher (core.shim_pinned), so on a player's launcher Play would refuse it as outdated. The next launcher release replaces it.
 elif [ "${1:-}" = diag ]; then
-  OUT=build/FH2MP-diag.dll; FLAGS=(-Wno-unused-function -DFH2MP_DIAG_BUILD)
+  OUT=build/FH2MP-diag.dll; FLAGS=(-DFH2MP_DIAG_BUILD)
 else
-  OUT=build/FH2MP.dll; FLAGS=(-Wno-unused-function)
+  OUT=build/FH2MP.dll; FLAGS=()
 fi
 # FH2MP_PERF=1 adds the frame/hook timing of src/perf.inc (one "perf:" log line every 15 s). Not for release; give it a "-debug" FH2MP_SHIM_VERSION so the launcher keeps it.
 if [ "${FH2MP_PERF:-}" = 1 ]; then FLAGS+=(-DFH2MP_PERF); fi

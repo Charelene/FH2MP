@@ -301,10 +301,8 @@ func (o *Ops) unflag(decimalXuid string) pyjson.Obj {
 	if o.C.Xbl.HubFlags() == nil {
 		panic(opsErr(503, "unavailable", "the game server did not answer").with("flags query got no answer"))
 	}
-	o.C.Xbl.HubUnflag(x)
-	time.Sleep(150 * time.Millisecond) // the control datagram and the query travel on separate sockets
 	still := false
-	if result := o.C.Xbl.HubFlags(); result != nil {
+	if result := o.C.Xbl.HubUnflag(x); result != nil { // the flags as the game server has them after the unflag
 		fv, _ := result.Get("flagged")
 		for _, f := range anyList(fv) {
 			fo, _ := f.(pyjson.Obj)
@@ -375,14 +373,14 @@ func (o *Ops) trust(x int64, on bool) pyjson.Obj {
 	if o.C.Xbl.HubTrusted() == nil {
 		panic(opsErr(503, "unavailable", "the game server did not answer").with("trusted query got no answer"))
 	}
+	var result pyjson.Obj // the trusted list as the game server has it after the change
 	if on {
-		o.C.Xbl.HubTrust(x)
+		result = o.C.Xbl.HubTrust(x)
 	} else {
-		o.C.Xbl.HubUntrust(x)
+		result = o.C.Xbl.HubUntrust(x)
 	}
-	time.Sleep(150 * time.Millisecond) // the control datagram and the query travel on separate sockets
 	listed := false
-	if result := o.C.Xbl.HubTrusted(); result != nil {
+	if result != nil {
 		tv, _ := result.Get("trusted")
 		for _, t := range anyList(tv) {
 			to, _ := t.(pyjson.Obj)
@@ -638,7 +636,7 @@ func (o *Ops) overview() pyjson.Obj {
 	scores := must(c.Sb.Count())
 	now := time.Now()
 	return pyjson.Obj{{K: "time", V: now.Unix()}, {K: "uptime", V: int64(now.Sub(opsStarted).Seconds())}, {K: "env", V: c.Auth.Env},
-		{K: "auth", V: c.Auth.Mode}, {K: "registration", V: c.Auth.Registration}, {K: "maintenance", V: objAny(cfg, "maintenance")},
+		{K: "auth", V: c.Auth.Mode}, {K: "registration", V: c.Auth.RegistrationMode()}, {K: "maintenance", V: objAny(cfg, "maintenance")},
 		{K: "online", V: c.OnlineCount()}, {K: "accounts", V: st["accounts"]}, {K: "sessions", V: st["sessions"]}, {K: "registered24h", V: st["registered_24h"]},
 		{K: "players", V: players}, {K: "scores", V: scores}, {K: "notifications", V: nn}, {K: "userContent", V: ugcN},
 		{K: "clubs", V: clubs}, {K: "lobbies", V: c.Xbl.Count()},
@@ -1239,7 +1237,7 @@ func (o *Ops) getConfig() pyjson.Obj {
 	if !ok {
 		news = []any{}
 	}
-	return pyjson.Obj{{K: "env", V: c.Auth.Env}, {K: "auth", V: c.Auth.Mode}, {K: "registration", V: c.Auth.Registration},
+	return pyjson.Obj{{K: "env", V: c.Auth.Env}, {K: "auth", V: c.Auth.Mode}, {K: "registration", V: c.Auth.RegistrationMode()},
 		{K: "motd", V: objAny(cf, "motd")}, {K: "maintenance", V: objAny(cf, "maintenance")}, {K: "minLauncher", V: objAny(cf, "minLauncher")}, {K: "minShim", V: objAny(cf, "minShim")},
 		{K: "links", V: objAny(cf, "links")}, {K: "heroImage", V: hero}, {K: "news", V: news},
 		{K: "blockedNames", V: o.savedBlocklist("blockedNames")}, {K: "blockedWords", V: o.savedBlocklist("blockedWords")}}
@@ -1447,13 +1445,14 @@ func (o *Ops) applyConfig(saved pyjson.Obj) {
 	l.Config.mu.Lock()
 	l.Config.Overlay = overlay
 	l.Config.mu.Unlock()
-	if rv, ok := saved.Get("registration"); ok {
-		o.C.Auth.Registration = pyjson.PyStr(rv)
+	rv, hasReg := saved.Get("registration")
+	reg := ""
+	if hasReg {
+		reg = pyjson.PyStr(rv)
 	}
 	names, _ := saved.Get("blockedNames")
 	words, _ := saved.Get("blockedWords")
-	o.C.Auth.Blocked = append(append([]string(nil), o.C.Auth.BlockedFile...), foldAll(anyList(names))...)
-	o.C.Auth.BlockedWords = foldAll(anyList(words))
+	o.C.Auth.SetConfig(reg, hasReg, foldAll(anyList(names)), foldAll(anyList(words)))
 }
 
 func (o *Ops) setConfig(r *Req, d pyjson.Obj) pyjson.Obj {

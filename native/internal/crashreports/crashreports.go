@@ -66,7 +66,18 @@ var (
 	extraRe = regexp.MustCompile(`^extra-[0-9a-f]{10}-`)
 )
 
-func rx(p string) *regexp2.Regexp { return regexp2.MustCompile(p, regexp2.None) }
+// redactTimeout bounds one regex pass over a report (logs of up to 8 MiB from players): a pattern that backtracks without end fails the pass,
+// and Redact then withholds the text instead of publishing it unredacted.
+var redactTimeout = 5 * time.Second
+
+func rx(p string) *regexp2.Regexp {
+	r := regexp2.MustCompile(p, regexp2.None)
+	r.MatchTimeout = redactTimeout
+	return r
+}
+
+// Withheld is what Redact returns when a pass did not finish: a public issue gets no unredacted text.
+const Withheld = "[log withheld: redaction did not finish]"
 
 const address = `(?:[A-Za-z0-9_.-]+\+)?0x[0-9a-fA-F]+`
 
@@ -128,20 +139,34 @@ var secretRules = []rule{
 	}},
 }
 
-func replaceAll(re *regexp2.Regexp, text string, f func(m *regexp2.Match, runes []rune) string) string {
-	runes := []rune(text)
-	out, err := re.ReplaceFunc(text, func(m regexp2.Match) string { return f(&m, runes) }, -1, -1)
+// replaceAll runs one rule over text; false when the pass did not finish (a regex error or its match timeout). The rune form of text, which only
+// the ip4 rule reads (match indexes count runes), is made once per pass and only when a rule asks for it.
+func replaceAll(re *regexp2.Regexp, text string, f func(m *regexp2.Match, runes []rune) string) (string, bool) {
+	var runes []rune
+	out, err := re.ReplaceFunc(text, func(m regexp2.Match) string {
+		if runes == nil {
+			runes = []rune(text)
+		}
+		return f(&m, runes)
+	}, -1, -1)
 	if err != nil {
-		return text
+		return "", false
 	}
-	return out
+	return out, true
 }
 
-// Redact blanks the secret patterns, and session tokens (fh2.*), for anything that goes into a public issue.
+// Redact blanks the secret patterns, and session tokens (fh2.*), for anything that goes into a public issue. A pass that does not finish withholds
+// the whole text (Withheld): it used to return the text as it was, secrets included.
 func Redact(text string) string {
-	text = replaceAll(tokRe, text, func(*regexp2.Match, []rune) string { return "<token>" })
+	text, ok := replaceAll(tokRe, text, func(*regexp2.Match, []rune) string { return "<token>" })
 	for _, r := range secretRules {
-		text = replaceAll(r.re, text, r.repl)
+		if !ok {
+			return Withheld
+		}
+		text, ok = replaceAll(r.re, text, r.repl)
+	}
+	if !ok {
+		return Withheld
 	}
 	return text
 }
@@ -485,6 +510,47 @@ func IssueKey(r *Report, line string) (string, string) {
 	return key, game + ": " + title
 }
 
+// GameSlug is where a game's reports go under Dir, and whose issue index and repository they use: "" for Forza Horizon 2 (Dir itself, as
+// before), "fh3" for Forza Horizon 3, "other" for any other game.
+func GameSlug(game string) string {
+	switch game {
+	case "", "Forza Horizon 2":
+		return ""
+	case "Forza Horizon 3":
+		return "fh3"
+	}
+	return "other"
+}
+
+// gameSlugs are the folders under Dir that hold another game's reports.
+var gameSlugs = []string{"fh3", "other"}
+
+// StartedGame is the game the FH2 Mod Platform saw Azimuth start ("Forza Horizon 3" from `game: Azimuth started Forza Horizon 3 (title
+// 4ce1dfab), not ...`), read from the report's platform.log, else its newest platform-*.log; "" when none says. Encore 2.1.6 sent
+// Forza Horizon 3 crashes of a game started outside it as Forza Horizon 2's (#550, #571).
+func StartedGame(r *Report) string {
+	text, best := r.file("platform.log"), ""
+	if text == "" {
+		for _, p := range r.Files {
+			if strings.HasPrefix(p.K, "platform-") && strings.HasSuffix(p.K, ".log") && p.K > best {
+				best = p.K
+			}
+		}
+		text = r.file(best)
+	}
+	const mark = "game: Azimuth started "
+	lines := SplitLines(text)
+	for i := len(lines) - 1; i >= 0; i-- {
+		if j := strings.Index(lines[i], mark); j >= 0 {
+			rest := lines[i][j+len(mark):]
+			if k := strings.Index(rest, " ("); k > 0 {
+				return strings.TrimSpace(rest[:k])
+			}
+		}
+	}
+	return ""
+}
+
 // code is inline code that cannot break out of its table cell or ping anyone.
 func code(v string) string {
 	return "`" + strings.ReplaceAll(strings.ReplaceAll(CleanLine(v, 200), "`", "'"), "|", "/") + "`"
@@ -728,8 +794,10 @@ func asInt(v any) int64 {
 
 // Reports keeps and publishes crash reports.
 type Reports struct {
-	Dir        string
-	GitHub     *GitHub
+	Dir    string
+	GitHub *GitHub // Forza Horizon 2's issues
+	// Others are the other games' repositories by GameSlug; a game without one gets no issue (its reports are still kept).
+	Others     map[string]*GitHub
 	Log        func(string)
 	Background bool
 	LinkBase   string
@@ -740,24 +808,52 @@ type Reports struct {
 }
 
 // FromEnv builds the store from FH2MP_CRASH_DIR / FH2MP_GITHUB_TOKEN / FH2MP_GITHUB_REPO / FH2MP_CRASH_LINK_BASE; nil when neither dir nor token is set.
+// Forza Horizon 3's issues go to FH2MP_GITHUB_REPO_FH3 (default Charelene/FH3MP) with FH2MP_GITHUB_TOKEN_FH3 (default the same token);
+// FH2MP_GITHUB_REPO_FH3=off keeps its reports on disk only.
 func FromEnv(logf func(string)) *Reports {
 	dir, token := os.Getenv("FH2MP_CRASH_DIR"), os.Getenv("FH2MP_GITHUB_TOKEN")
 	if dir == "" && token == "" {
 		return nil
 	}
 	var gh *GitHub
+	others := map[string]*GitHub{}
 	if token != "" {
 		repo := os.Getenv("FH2MP_GITHUB_REPO")
 		if repo == "" {
 			repo = "Charelene/FH2MP"
 		}
 		gh = &GitHub{Repo: repo, Token: token}
+		repo3, token3 := os.Getenv("FH2MP_GITHUB_REPO_FH3"), os.Getenv("FH2MP_GITHUB_TOKEN_FH3")
+		if repo3 == "" {
+			repo3 = "Charelene/FH3MP"
+		}
+		if token3 == "" {
+			token3 = token
+		}
+		if repo3 != "off" {
+			others["fh3"] = &GitHub{Repo: repo3, Token: token3}
+		}
 	}
 	lb := os.Getenv("FH2MP_CRASH_LINK_BASE")
 	if lb == "" {
 		lb = LinkBase
 	}
-	return New(dir, gh, logf, true, lb)
+	c := New(dir, gh, logf, true, lb)
+	c.Others = others
+	return c
+}
+
+// repo is the GitHub repository of a game's issues (nil: none).
+func (c *Reports) repo(slug string) *GitHub {
+	if slug == "" {
+		return c.GitHub
+	}
+	return c.Others[slug]
+}
+
+// folder is the directory of one report.
+func (c *Reports) folder(slug, rid string) string {
+	return filepath.Join(c.Dir, slug, rid)
 }
 
 // New makes a store.
@@ -781,13 +877,17 @@ func (c *Reports) Submit(payload any) (string, error) {
 		return "", err
 	}
 	rid := c.Token()
+	if g := StartedGame(r); g != "" && GameSlug(g) != "" && GameSlug(r.field("game")) == "" {
+		c.Log(fmt.Sprintf("  crash report %s: game %s from its platform log (the launcher sent %s)", rid, pyfmt.ReprStr(g), pyfmt.ReprStr(r.field("game"))))
+		r.Fields.Set("game", g)
+	}
 	line := FailureLine(r.file("azimuth.log"))
 	if c.Dir != "" {
 		if err := c.store(rid, r, line); err != nil {
 			return "", err
 		}
 	}
-	if c.GitHub != nil {
+	if c.repo(GameSlug(r.field("game"))) != nil {
 		if c.Background {
 			go c.Publish(rid, r, line)
 		} else {
@@ -799,10 +899,16 @@ func (c *Reports) Submit(payload any) (string, error) {
 }
 
 func (c *Reports) store(rid string, r *Report, line string) error {
-	d := filepath.Join(c.Dir, rid)
+	slug := GameSlug(r.field("game"))
+	d := c.folder(slug, rid)
 	fail := func(err error) error {
 		c.Log(fmt.Sprintf("  crash report %s: could not store it: %v", rid, err))
 		return auth.NewError(503, "storage_failed", "could not store the crash report")
+	}
+	if slug != "" {
+		if err := os.MkdirAll(filepath.Dir(d), 0o700); err != nil {
+			return fail(err)
+		}
 	}
 	if err := os.Mkdir(d, 0o700); err != nil {
 		return fail(err)
@@ -823,7 +929,7 @@ func (c *Reports) store(rid string, r *Report, line string) error {
 		}
 	}
 	meta := pyjson.Obj{{K: "received", V: int64(c.Now())}, {K: "fields", V: r.Fields}, {K: "failure", V: line}, {K: "issue", V: nil}, {K: "dumpStatus", V: r.DumpStatus}}
-	if err := c.writeMeta(rid, meta); err != nil {
+	if err := c.writeMeta(d, meta); err != nil {
 		return fail(err)
 	}
 	if err := c.prune(); err != nil {
@@ -838,7 +944,12 @@ func (c *Reports) Download(rid, name string) ([]byte, error) {
 	if c.Dir == "" || !idRe.MatchString(rid) || !(FileName(name, false) || FileName(name, true)) {
 		return nil, notFound
 	}
-	folder := filepath.Join(c.Dir, rid)
+	folder := c.folder("", rid)
+	for _, s := range gameSlugs {
+		if st, err := os.Lstat(c.folder(s, rid)); err == nil && st.IsDir() {
+			folder = c.folder(s, rid)
+		}
+	}
 	path := filepath.Join(folder, name)
 	for _, p := range []string{folder, path} {
 		if st, err := os.Lstat(p); err == nil && st.Mode()&os.ModeSymlink != 0 {
@@ -864,8 +975,8 @@ func (c *Reports) Download(rid, name string) ([]byte, error) {
 	return data, nil
 }
 
-func (c *Reports) writeMeta(rid string, meta pyjson.Obj) error {
-	p := filepath.Join(c.Dir, rid, "report.json")
+func (c *Reports) writeMeta(folder string, meta pyjson.Obj) error {
+	p := filepath.Join(folder, "report.json")
 	text, err := pyjson.Dumps(meta, pyjson.Opts{Indent: 1})
 	if err != nil {
 		return err
@@ -877,13 +988,25 @@ func (c *Reports) writeMeta(rid string, meta pyjson.Obj) error {
 }
 
 func (c *Reports) prune() error {
+	if err := c.pruneIn(c.Dir); err != nil {
+		return err
+	}
+	for _, s := range gameSlugs {
+		if err := c.pruneIn(filepath.Join(c.Dir, s)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Reports) pruneIn(dir string) error {
 	cutoff := time.Unix(0, int64((c.Now()-KeepDays*86400)*1e9))
-	entries, err := os.ReadDir(c.Dir)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		p := filepath.Join(c.Dir, e.Name())
+		p := filepath.Join(dir, e.Name())
 		if !idRe.MatchString(e.Name()) {
 			continue
 		}
@@ -898,25 +1021,27 @@ func (c *Reports) prune() error {
 	return nil
 }
 
-func (c *Reports) indexPath() string {
+// indexPath is the issue index of a game's reports: each game's issue numbers belong to its own repository.
+func (c *Reports) indexPath(slug string) string {
 	if c.Dir == "" {
 		return ""
 	}
-	return filepath.Join(c.Dir, "issues.json")
+	return filepath.Join(c.Dir, slug, "issues.json")
 }
 
-func (c *Reports) index() pyjson.Obj {
-	b, err := os.ReadFile(c.indexPath())
+func (c *Reports) index(slug string) pyjson.Obj {
+	p := c.indexPath(slug)
+	b, err := os.ReadFile(p)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			c.Log(fmt.Sprintf("  crash report index %s unreadable (OSError: %v); treated as empty, so a crash that has an open issue gets a new one", c.indexPath(), err))
+			c.Log(fmt.Sprintf("  crash report index %s unreadable (OSError: %v); treated as empty, so a crash that has an open issue gets a new one", p, err))
 		}
 		return pyjson.Obj{}
 	}
 	v, err := pyjson.Parse(string(b))
 	o, ok := v.(pyjson.Obj)
 	if err != nil || !ok {
-		c.Log(fmt.Sprintf("  crash report index %s unreadable (ValueError: %v); treated as empty, so a crash that has an open issue gets a new one", c.indexPath(), err))
+		c.Log(fmt.Sprintf("  crash report index %s unreadable (ValueError: %v); treated as empty, so a crash that has an open issue gets a new one", p, err))
 		return pyjson.Obj{}
 	}
 	return o
@@ -924,15 +1049,27 @@ func (c *Reports) index() pyjson.Obj {
 
 // Publish comments on the open issue for this crash, or opens one. It never fails loudly: a failure is logged and the report stays on disk.
 // Returns the issue number (0 = none).
-func (c *Reports) Publish(rid string, r *Report, line string) int64 {
+func (c *Reports) Publish(rid string, r *Report, line string) (issueNumber int64) {
+	defer func() {
+		if p := recover(); p != nil {
+			c.Log(fmt.Sprintf("  crash report %s: publish panicked: %v", rid, p))
+			issueNumber = 0
+		}
+	}()
 	key, title := IssueKey(r, line)
+	slug := GameSlug(r.field("game"))
+	gh := c.repo(slug)
+	if gh == nil {
+		c.Log(fmt.Sprintf("  crash report %s: no repository for %s, kept on disk only", rid, pyfmt.ReprStr(r.field("game"))))
+		return 0
+	}
 	var number int64
 	err := func() error {
 		c.mu.Lock() // two players crashing at once must not open two issues
 		defer c.mu.Unlock()
 		index := pyjson.Obj{}
 		if c.Dir != "" {
-			index = c.index()
+			index = c.index(slug)
 		}
 		if key != "" {
 			if v, ok := index.Get(key); ok {
@@ -940,15 +1077,15 @@ func (c *Reports) Publish(rid string, r *Report, line string) int64 {
 			}
 		}
 		if number != 0 {
-			state, err := c.GitHub.IssueState(number)
+			state, err := gh.IssueState(number)
 			if err != nil {
 				return err
 			}
 			if state == "open" {
-				return c.GitHub.Comment(number, CommentBody(rid, r, c.LinkBase))
+				return gh.Comment(number, CommentBody(rid, r, c.LinkBase))
 			}
 		}
-		n, err := c.GitHub.CreateIssue(title, IssueBody(rid, r, line, c.LinkBase))
+		n, err := gh.CreateIssue(title, IssueBody(rid, r, line, c.LinkBase))
 		if err != nil {
 			return err
 		}
@@ -956,10 +1093,11 @@ func (c *Reports) Publish(rid string, r *Report, line string) int64 {
 		if key != "" && c.Dir != "" {
 			index.Set(key, number)
 			text, _ := pyjson.Dumps(index, pyjson.Opts{})
-			if err := os.WriteFile(c.indexPath()+".tmp", []byte(text), 0o644); err != nil {
+			p := c.indexPath(slug)
+			if err := os.WriteFile(p+".tmp", []byte(text), 0o644); err != nil {
 				return err
 			}
-			return os.Rename(c.indexPath()+".tmp", c.indexPath())
+			return os.Rename(p+".tmp", p)
 		}
 		return nil
 	}()
@@ -968,7 +1106,7 @@ func (c *Reports) Publish(rid string, r *Report, line string) int64 {
 		return 0
 	}
 	if c.Dir != "" {
-		metaPath := filepath.Join(c.Dir, rid, "report.json")
+		metaPath := filepath.Join(c.folder(slug, rid), "report.json")
 		b, err := os.ReadFile(metaPath)
 		var meta pyjson.Obj
 		if err == nil {
@@ -979,7 +1117,7 @@ func (c *Reports) Publish(rid string, r *Report, line string) int64 {
 		}
 		if err == nil {
 			meta.Set("issue", number)
-			err = c.writeMeta(rid, meta)
+			err = c.writeMeta(c.folder(slug, rid), meta)
 		}
 		if err != nil {
 			c.Log(fmt.Sprintf("  crash report %s: issue #%d exists but report.json was not updated with it: %v", rid, number, err))

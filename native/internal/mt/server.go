@@ -130,6 +130,7 @@ type authKey struct {
 	device     int64
 	accountKey []byte // the account's public key that signed in (chat device certificates are checked against it)
 	sessions   map[int64]*session
+	retired    map[int64]time.Time // destroyed/evicted session_ids refused for msgPast+msgFuture to block cross-session replays
 	dead       bool
 }
 
@@ -525,7 +526,7 @@ func contentRelated(body []byte) bool {
 		return true
 	}
 	switch binary.LittleEndian.Uint32(body) {
-	case mt.MsgsAckTypeID, mt.MsgContainerTypeID:
+	case mt.MsgsAckTypeID, mt.MsgContainerTypeID, mt.MsgResendReqTypeID, mt.HTTPWaitRequestTypeID:
 		return false
 	}
 	return true
@@ -571,29 +572,36 @@ func (s *Server) handleEncrypted(cc *clientConn, k *authKey, frame []byte) strin
 		return why
 	}
 	ss.mu.Lock()
-	if ss.conn != cc {
-		ss.conn = cc
-	}
-	ss.lastUsed = now
 	var out []outMsg
 	if created {
 		out = append(out, outMsg{obj: &mt.NewSessionCreated{FirstMsgID: m.id, UniqueID: randInt64(), ServerSalt: s.currentSalt(k, now)}, content: true})
 	}
-	if code, _ := ss.check(m.id, m.seq, contentRelated(m.body), now); code != 0 {
+	code, dup := ss.check(m.id, m.seq, contentRelated(m.body), now)
+	if code != 0 {
+		if ss.conn == nil || ss.conn.closed() {
+			ss.conn = cc
+		}
 		out = append(out, outMsg{obj: &mt.BadMsgNotification{BadMsgID: m.id, BadMsgSeqno: int(m.seq), ErrorCode: code}})
 		ss.mu.Unlock()
-		s.send(ss, out...)
+		s.sendOn(cc, ss, out...)
 		return ""
 	}
 	if !s.saltOK(k, salt, now) {
+		if ss.conn == nil || ss.conn.closed() {
+			ss.conn = cc
+		}
 		out = append(out, outMsg{obj: &mt.BadServerSalt{BadMsgID: m.id, BadMsgSeqno: int(m.seq), ErrorCode: badServerSaltCode, NewServerSalt: s.currentSalt(k, now)}})
 		ss.mu.Unlock()
-		s.send(ss, out...)
+		s.sendOn(cc, ss, out...)
 		return ""
+	}
+	if !dup || ss.conn == nil || ss.conn.closed() {
+		ss.conn = cc
+		ss.lastUsed = now
 	}
 	ss.mu.Unlock()
 	if len(out) > 0 {
-		s.send(ss, out...)
+		s.sendOn(cc, ss, out...)
 	}
 	return s.process(cc, k, ss, m, false)
 }
@@ -609,20 +617,50 @@ func (s *Server) sessionFor(k *authKey, sid int64, now time.Time) (*session, boo
 	if ss := k.sessions[sid]; ss != nil {
 		return ss, false, ""
 	}
+	if len(k.retired) > 0 {
+		cut := now.Add(-(msgPast + msgFuture))
+		for rsid, at := range k.retired {
+			if at.Before(cut) {
+				delete(k.retired, rsid)
+			}
+		}
+		if _, wasRetired := k.retired[sid]; wasRetired {
+			return nil, false, "protocol violation: destroyed session_id reused"
+		}
+	}
 	if len(k.sessions) >= s.cfg.MaxSessions {
 		var oldest *session
+		var oldestAt time.Time
 		for _, o := range k.sessions {
 			o.mu.Lock()
-			if oldest == nil || o.lastUsed.Before(oldest.lastUsed) {
-				oldest = o
-			}
+			at := o.lastUsed
 			o.mu.Unlock()
+			if oldest == nil || at.Before(oldestAt) {
+				oldest = o
+				oldestAt = at
+			}
 		}
 		delete(k.sessions, oldest.id)
+		k.retireLocked(oldest.id, now)
 	}
 	ss := newSession(sid, k, now)
 	k.sessions[sid] = ss
 	return ss, true, ""
+}
+
+func (k *authKey) retireLocked(sid int64, now time.Time) {
+	if k.retired == nil {
+		k.retired = map[int64]time.Time{}
+	}
+	if len(k.retired) >= 256 {
+		cut := now.Add(-(msgPast + msgFuture))
+		for id, at := range k.retired {
+			if at.Before(cut) {
+				delete(k.retired, id)
+			}
+		}
+	}
+	k.retired[sid] = now
 }
 
 // process runs one accepted (outer or contained) message: the msg_id/seq checks of contained messages, the service messages and API calls.
@@ -647,7 +685,9 @@ func (s *Server) process(cc *clientConn, k *authKey, ss *session, m inMsg, inner
 	}
 	ss.record(m.id, m.seq)
 	if contentRelated(m.body) {
-		ss.acks = append(ss.acks, m.id)
+		if len(ss.acks) < maxPendingAcks {
+			ss.acks = append(ss.acks, m.id)
+		}
 	}
 	ss.mu.Unlock()
 
@@ -725,6 +765,7 @@ func (s *Server) process(cc *clientConn, k *authKey, ss *session, m inMsg, inner
 		k.mu.Lock()
 		if d.SessionID != ss.id && k.sessions[d.SessionID] != nil {
 			delete(k.sessions, d.SessionID)
+			k.retireLocked(d.SessionID, now)
 			res = &mt.DestroySessionOk{SessionID: d.SessionID}
 		}
 		k.mu.Unlock()
@@ -795,12 +836,37 @@ type outMsg struct {
 // send seals messages (with pending acks first) into one frame and queues it on the session's connection. Without a live connection the
 // messages are dropped: results stay in the cache for a repeated request and stored updates are fetched with updates.getDifference.
 func (s *Server) send(ss *session, msgs ...outMsg) {
+	s.sendOn(nil, ss, msgs...)
+}
+
+func (s *Server) sendOn(target *clientConn, ss *session, msgs ...outMsg) {
 	k := ss.key
 	now := s.cfg.Now()
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	cc := ss.conn
-	if cc == nil || cc.closed() {
+	cc := target
+	if cc == nil {
+		cc = ss.conn
+	}
+	live := cc != nil && !cc.closed()
+	if !live {
+		// Still cache rpc_result answers so a client that disconnected mid-RPC gets its answer on reconnect.
+		for _, m := range msgs {
+			if m.cacheFor == 0 {
+				continue
+			}
+			body := m.raw
+			if body == nil {
+				var b bin.Buffer
+				if err := m.obj.Encode(&b); err != nil {
+					log.Exc(fmt.Sprintf("mt.encode_failed %T", m.obj), err)
+					continue
+				}
+				body = b.Buf
+			}
+			id := s.ids.next(m.response)
+			ss.cacheResult(m.cacheFor, id, body)
+		}
 		return
 	}
 	for _, m := range msgs {
@@ -819,7 +885,7 @@ func (s *Server) send(ss *session, msgs ...outMsg) {
 		body []byte
 	}
 	var parts []sealed
-	if len(ss.acks) > 0 {
+	if target == nil && len(ss.acks) > 0 {
 		var b bin.Buffer
 		_ = (&mt.MsgsAck{MsgIDs: ss.acks}).Encode(&b)
 		parts = append(parts, sealed{id: s.ids.next(false), seq: 2 * ss.outContent, body: b.Buf})
@@ -842,7 +908,7 @@ func (s *Server) send(ss *session, msgs ...outMsg) {
 		}
 		id := s.ids.next(m.response)
 		if m.pts > 0 {
-			ss.pushes[id] = m.pts
+			ss.recordPush(id, m.pts)
 		}
 		if m.cacheFor != 0 {
 			ss.cacheResult(m.cacheFor, id, body)
@@ -1027,8 +1093,21 @@ func (c *Call) xuidHex() any {
 }
 
 // bind signs key k in as xuid. Another key of the account is ended: its sessions get updateLoggedOut, then their connections close.
-func (s *Server) bind(k *authKey, xuid int64, tag string, device int64, accountKey []byte) {
+// Returns an RPC error if k was already signed in concurrently or was swept/ended.
+func (s *Server) bind(k *authKey, xuid int64, tag string, device int64, accountKey []byte) error {
 	s.mu.Lock()
+	k.mu.Lock()
+	if k.dead || s.keys[k.ak.ID] != k {
+		k.mu.Unlock()
+		s.mu.Unlock()
+		return rpcErr(401, "AUTH_KEY_UNREGISTERED", "the auth key was ended")
+	}
+	if k.xuid != 0 {
+		bound := k.xuid
+		k.mu.Unlock()
+		s.mu.Unlock()
+		return rpcErr(400, "ALREADY_SIGNED_IN", fmt.Sprintf("the key is signed in as %#x; auth.logOut first", bound))
+	}
 	old := s.byXuid[xuid]
 	s.byXuid[xuid] = k
 	if old == k {
@@ -1037,10 +1116,9 @@ func (s *Server) bind(k *authKey, xuid int64, tag string, device int64, accountK
 	if old != nil {
 		delete(s.keys, old.ak.ID)
 	}
-	s.mu.Unlock()
-	k.mu.Lock()
 	k.xuid, k.tag, k.device, k.accountKey = xuid, tag, device, append([]byte(nil), accountKey...)
 	k.mu.Unlock()
+	s.mu.Unlock()
 	if old != nil {
 		old.mu.Lock()
 		oldDevice := old.device
@@ -1055,6 +1133,7 @@ func (s *Server) bind(k *authKey, xuid int64, tag string, device int64, accountK
 			diag.KVP{K: "old_device", V: fmt.Sprintf("%016x", uint64(oldDevice))}, diag.KVP{K: "new_device", V: fmt.Sprintf("%016x", uint64(device))}) + ": one chat session per account, the older one ends")
 		s.endKey(old, reason)
 	}
+	return nil
 }
 
 // unbind signs key k out (auth.logOut): the key stays, without an account.

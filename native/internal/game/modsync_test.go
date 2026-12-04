@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,7 +148,7 @@ func newModsRig(t *testing.T, n int, roadtrip bool) *modsRig {
 	r.sock = &fakeSock{clk: r.clk}
 	cat, err := catalog.Load()
 	if err != nil {
-		t.Skip("catalog not available:", err)
+		t.Fatal("the embedded catalog does not load:", err)
 	}
 	out := NewLogOut(func(chunk string) error {
 		r.log = append(r.log, strings.Split(strings.TrimRight(chunk, "\n"), "\n")...)
@@ -210,6 +211,57 @@ func modsRecords(reply []byte) [][]byte {
 		out = append(out, reply[modsHead+modsRecord*k:modsHead+modsRecord*(k+1)])
 	}
 	return out
+}
+
+// Prod 2026-11-27 (xuid 0x90000bd3d29d0): a player stayed 64 min in Free Roam without a signed-in LSP request after the first 10 min; the
+// ticket key lapsed and lights, horn and mod sync were refused while the game connection lived. A key bound to a live connection stays valid;
+// one whose connection ended lapses as before.
+func TestATicketKeyLivesWithItsConnection(t *testing.T) {
+	r := newModsRig(t, 2, false)
+	for i := range r.peers {
+		r.hub.Keys[r.peers[i].Xuid][string(r.keys[i])] = r.clk.t + AuthTTLSeconds
+	}
+	r.hub.Route.Delete(r.peers[1].Addr) // player 2's connection ended
+	for step := 0; step < 64; step++ {
+		r.clk.t += 60
+		r.hub.Sweep()
+	}
+	if r.send(0, 1, modsNosSwitch, make([]byte, modsUG)) == nil {
+		t.Fatal("a connected player's key lapsed after 64 min without a sign-in renewal")
+	}
+	if _, ok := r.hub.Keys[r.peers[1].Xuid][string(r.keys[1])]; ok {
+		t.Fatal("the key of an ended connection was kept alive")
+	}
+}
+
+// Prod 2026-11-26 (xuid 0x9000045fd30f9, Encore 2.1.0): the launcher signed in 39 times in a day; each sign-in brought a new ticket key and the
+// replaced sessions' keys stayed until they lapsed, so at 16 the newest sign-in's key was refused. Now a key no live connection uses goes first.
+func TestASignInLoopDoesNotLockTheNewestSessionOut(t *testing.T) {
+	r := newModsRig(t, 1, false)
+	x := r.peers[0].Xuid
+	keyHex := func(i int) string { return fmt.Sprintf("%064x", 0x5000+i) }
+	for i := 0; i < 15; i++ { // 15 replaced sessions plus the live connection's key: the limit
+		r.clk.t++
+		r.hub.ControlText(fmt.Sprintf("auth %x 10.0.0.1 %s", x, keyHex(i)), nil)
+	}
+	if len(r.hub.Keys[x]) != 16 {
+		t.Fatalf("%d keys", len(r.hub.Keys[x]))
+	}
+	r.hub.ControlText(fmt.Sprintf("auth %x 10.0.0.1 %s", x, keyHex(99)), nil)
+	newest, _ := hex.DecodeString(keyHex(99))
+	oldest, _ := hex.DecodeString(keyHex(0))
+	if _, ok := r.hub.Keys[x][string(newest)]; !ok {
+		t.Fatal("the newest sign-in's key was refused")
+	}
+	if _, ok := r.hub.Keys[x][string(oldest)]; ok {
+		t.Fatal("the oldest idle key stayed")
+	}
+	if _, ok := r.hub.Keys[x][string(r.keys[0])]; !ok {
+		t.Fatal("the key of the live connection went")
+	}
+	if r.send(0, 1, modsNosSwitch, make([]byte, modsUG)) == nil {
+		t.Fatal("the live connection lost its side channel")
+	}
 }
 
 // Two players in Free Roam: each sees the other's underglow and NOS, NOS is allowed; in an event it is not, and a burn there is not shown.
@@ -410,4 +462,130 @@ func TestModsReplyV2Vector(t *testing.T) {
 	reply = append(reply, rec...)
 	binary.LittleEndian.PutUint16(reply[9:], uint16(len(reply)+sideMacSize))
 	checkVector(t, "mods_reply_v2.hex", signed(reply, modsVecKey))
+}
+
+// modsVecPlate is the plate "FH2MP" with the gold sticker in the last field (F H 2 M P, two spaces, {2}) on car 2145.
+func modsVecPlate() []byte {
+	return []byte{modsPlateLoaded, 6, 8, 29, 13, 16, 0, 0, 39, 0, 0x61, 0x08}
+}
+
+func modsTestRequestV3(key, epoch []byte, xuid, seq uint64, car, nos, addons byte, ug, plate []byte) []byte {
+	d := modsTestRequest(key, epoch, xuid, seq, car, nos, ug)[:modsBase]
+	d[19], d[54] = modsReqV3, addons
+	d = append(d, plate...)
+	binary.LittleEndian.PutUint16(d[9:], uint16(modsRequestV3))
+	return signed(d, key)
+}
+
+// v3 requests carry the plate: the mod's flag, eight fields under 40, the reserved byte 0; a plate without the mod is all zero; a plate in a
+// v2-length request, or a v3 type at the v2 length, is malformed.
+func TestModsV3WireRules(t *testing.T) {
+	ug := modsVecUG()
+	cases := []struct {
+		plate []byte
+		ok    bool
+	}{
+		{modsVecPlate(), true},
+		{make([]byte, modsPlate), true},
+		{[]byte{modsPlateLoaded | modsPlateRemoved, 8, 15, 18, 9, 26, 15, 14, 37, 0, 0, 0}, true},
+		{[]byte{modsPlateLoaded, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false},
+		{[]byte{modsPlateLoaded, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0}, false},
+		{[]byte{0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false},
+		{[]byte{modsPlateRemoved, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false},
+		{[]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x61, 0x08}, false}, // a car without the mod
+		{[]byte{0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false},
+	}
+	for _, c := range cases {
+		if got := modsParse(modsTestRequestV3(modsVecKey, modsVecEpoch, modsVecXuid, 9, 6, 0, 0, ug, c.plate)); got != c.ok {
+			t.Errorf("v3 request with plate % x accepted %v, want %v", c.plate, got, c.ok)
+		}
+	}
+	req := modsTestRequestV3(modsVecKey, modsVecEpoch, modsVecXuid, 9, 6, modsNosSwitch, modsAddonLightbars, ug, modsVecPlate())
+	if len(req) != modsRequestV3 {
+		t.Fatalf("v3 request is %d bytes", len(req))
+	}
+	checkVector(t, "mods_request_v3.hex", req)
+	short := modsTestRequestV2(modsVecKey, modsVecEpoch, modsVecXuid, 9, 6, 0, 0, ug)
+	short[19] = modsReqV3
+	if modsParse(short) {
+		t.Error("a type 5 request without the plate was accepted")
+	}
+	long := append([]byte(nil), req...)
+	long[19] = modsReqV2
+	if modsParse(long) {
+		t.Error("a type 3 request with a plate was accepted")
+	}
+	if got := modsPlateText(modsVecPlate()); got != "FH2MP  {2}" {
+		t.Errorf("plate text %q", got)
+	}
+}
+
+// A v3 player sees the others' plates (v3 records); a v2 player gets v2 records without them; an older player's plate is all zero.
+func TestModsV3CarriesThePlate(t *testing.T) {
+	r := newModsRig(t, 3, false)
+	zero := make([]byte, modsUG)
+	sendV3 := func(i int, seq uint64, plate []byte) []byte {
+		t.Helper()
+		p := r.peers[i]
+		before := len(r.sock.sent)
+		r.hub.Handle(modsTestRequestV3(r.keys[i], modsVecEpoch, p.Xuid, seq, byte(*p.CarID), 0, 0, zero, plate), p.Addr)
+		if len(r.sock.sent) == before {
+			t.Fatalf("player %d got no reply", i)
+		}
+		reply := r.sock.sent[len(r.sock.sent)-1].data
+		if reply[19] != modsReplyV3 || int(binary.LittleEndian.Uint16(reply[9:])) != len(reply) || len(reply) != modsHead+modsRecordV3*int(reply[54])+sideMacSize {
+			t.Fatalf("a v3 request got % x", reply)
+		}
+		return reply
+	}
+	records := func(reply []byte) map[byte][]byte {
+		out := map[byte][]byte{}
+		for k := 0; k < int(reply[54]); k++ {
+			rec := reply[modsHead+modsRecordV3*k : modsHead+modsRecordV3*(k+1)]
+			out[rec[0]] = rec[modsRecord:]
+		}
+		return out
+	}
+	sendV3(0, 1, modsVecPlate())
+	r.send(1, 1, 0, zero)
+	got := records(sendV3(2, 1, make([]byte, modsPlate)))
+	if len(got) != 2 || !bytes.Equal(got[1], modsVecPlate()) || !bytes.Equal(got[2], make([]byte, modsPlate)) {
+		t.Fatalf("v3 reply's plates by owner % x", got)
+	}
+	r.clk.t += 0.1
+	removed := []byte{modsPlateLoaded | modsPlateRemoved, 6, 8, 29, 13, 16, 0, 0, 39, 0, 0x61, 0x08}
+	sendV3(0, 2, removed)
+	found := false
+	for _, l := range r.log {
+		found = found || strings.Contains(l, `mods: owner 1 car 3 no NitroSystem, underglow dark, licence plate removed ("FH2MP  {2}")`)
+	}
+	if !found {
+		t.Fatalf("no state line for the removed plate: %q", r.log)
+	}
+	if got = records(sendV3(2, 2, make([]byte, modsPlate))); !bytes.Equal(got[1], removed) {
+		t.Fatalf("the removed plate did not reach owner 3: % x", got[1])
+	}
+	v2 := func() []byte {
+		p := r.peers[1]
+		r.hub.Handle(modsTestRequestV2(r.keys[1], modsVecEpoch, p.Xuid, 2, byte(*p.CarID), 0, 0, zero), p.Addr)
+		return r.sock.sent[len(r.sock.sent)-1].data
+	}()
+	if v2[19] != modsReplyV2 || len(v2) != modsHead+modsRecord*int(v2[54])+sideMacSize {
+		t.Fatalf("a v2 request got % x", v2)
+	}
+}
+
+// The v3 reply the shim's test reads (tests/vectors/mods_reply_v3.hex): to the v3 vector request, owner 10 car 5 with the vector plate.
+func TestModsReplyV3Vector(t *testing.T) {
+	req := modsTestRequestV3(modsVecKey, modsVecEpoch, modsVecXuid, 9, 6, modsNosSwitch, modsAddonLightbars, modsVecUG(), modsVecPlate())
+	reply := append([]byte(nil), req[:modsHead]...)
+	reply[19], reply[53], reply[54] = modsReplyV3, modsServerNosOK, 1
+	binary.LittleEndian.PutUint16(reply[9:], 0)
+	rec := make([]byte, modsRecordV3)
+	rec[0], rec[1], rec[2], rec[3] = 10, 5, modsNosSwitch, modsAddonLightbars
+	copy(rec[4:], modsVecUG())
+	copy(rec[modsRecord:], modsVecPlate())
+	reply = append(reply, rec...)
+	binary.LittleEndian.PutUint16(reply[9:], uint16(len(reply)+sideMacSize))
+	checkVector(t, "mods_reply_v3.hex", signed(reply, modsVecKey))
 }

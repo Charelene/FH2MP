@@ -71,7 +71,9 @@ int main(void)
     assert(VirtualFree(p + 4096, 4096, MEM_DECOMMIT));
     assert(!read_game_headers(p, &copy, sections));
     reserved_reads_succeed = 1;  /* Wine 6 reports success and zero-filled bytes for this reserved section table. */
-    assert(!read_game_headers(p, &copy, sections));
+    /* Under Wine the range check refuses it. On Windows there is none (ReadProcessMemory fails cleanly there, as checked above, and VirtualQuery is slow),
+     * so the fake's success is what the reader returns. */
+    assert(read_game_headers(p, &copy, sections) == !game_reads_need_range_check());
     reserved_reads_succeed = 0;
     nt->FileHeader.SizeOfOptionalHeader = sizeof nt->OptionalHeader;
     assert(VirtualProtect(p, 4096, PAGE_NOACCESS, &old));
@@ -119,11 +121,12 @@ int main(void)
     assert(VirtualProtect(p, 8192, PAGE_READWRITE, &old));
     assert(read_xsapi_headers(p));
     /* Wine 6 can return the original bytes even after revocation. Model its
-     * successful-copy result on every host so the post-copy check is covered.
+     * successful-copy result on every host so the post-copy check is covered. That check is Wine's (see game_reads_need_range_check): on
+     * Windows the fake's success is the read's result, so the NT header it copied is accepted.
      */
     revoked_reads_succeed = 1;
     revoke_at = nt;
-    assert(!read_xsapi_headers(p));
+    assert(read_xsapi_headers(p) == !game_reads_need_range_check());
     assert(revoked == 3 && !revoke_at);
     assert(VirtualProtect(p, 8192, PAGE_READWRITE, &old));
     revoke_at = p;

@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -51,9 +52,15 @@ var launcherLog = diag.Get("launcher")
 
 var verRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?(-debug)?$`)
 
-// versionAtLeast: `have` ("1.0.0-rc3", "1.0.0", "1.0.0-rc4-debug") is the same as or later than `need`. A pre-release sorts before its release; our own debug
-// builds always pass; an empty or unreadable `have` fails unless nothing is required (need "0.0.0" or empty).
+// versionAtLeast: `have` ("1.0.0-rc3", "1.0.0", "1.0.0-rc4-debug") is the same as or later than `need`. A pre-release sorts before its release;
+// an empty or unreadable `have` fails unless nothing is required (need "0.0.0" or empty). Our own debug builds pass whatever their version on
+// dev and test realms; on prod (FH2MP_ENV unset or "prod") a debug build is held to its base version like any other. The version is what the
+// client says: this keeps outdated clients away, it does not authenticate anything.
 func versionAtLeast(have, need string) bool {
+	return versionAtLeastIn(have, need, envOr("FH2MP_ENV", "prod") != "prod")
+}
+
+func versionAtLeastIn(have, need string, debugPasses bool) bool {
 	n := verRe.FindStringSubmatch(strings.TrimSpace(need))
 	if n == nil || (n[1] == "0" && n[2] == "0" && n[3] == "0") {
 		return true
@@ -62,7 +69,7 @@ func versionAtLeast(have, need string) bool {
 	if h == nil {
 		return false
 	}
-	if h[5] != "" {
+	if h[5] != "" && debugPasses {
 		return true
 	}
 	key := func(m []string) [5]int {
@@ -300,7 +307,14 @@ type Launcher struct {
 	comm     *communityState
 	boardsMu sync.Mutex
 	boards   map[string]boardsHit
+	boardsIn map[string]*boardsCall // a Boards call in flight per key: requests that find the cache expired wait for it instead of calling again
 	rate     *diag.RateLimit
+}
+
+type boardsCall struct {
+	done chan struct{}
+	obj  any
+	err  error
 }
 
 type boardsHit struct {
@@ -351,18 +365,37 @@ func (l *Launcher) boardsGet(kind string, n int) (any, error) {
 	key := fmt.Sprintf("%s/%d", kind, n)
 	l.boardsMu.Lock()
 	hit, ok := l.boards[key]
-	l.boardsMu.Unlock()
 	if ok && time.Since(hit.at).Seconds() < boardsTTL {
+		l.boardsMu.Unlock()
 		return hit.obj, nil
 	}
-	obj, err := l.Boards(kind, n)
-	if err != nil {
-		return nil, err
+	if call := l.boardsIn[key]; call != nil {
+		l.boardsMu.Unlock()
+		<-call.done
+		return call.obj, call.err
 	}
-	l.boardsMu.Lock()
-	l.boards[key] = boardsHit{time.Now(), obj}
+	if l.boardsIn == nil {
+		l.boardsIn = map[string]*boardsCall{}
+	}
+	call := &boardsCall{done: make(chan struct{})}
+	l.boardsIn[key] = call
 	l.boardsMu.Unlock()
-	return obj, nil
+	finished := false
+	defer func() { // also when Boards panics: the waiters get an error, and the next request calls again
+		if !finished {
+			call.err = fmt.Errorf("the boards query for %s ended without an answer", key)
+		}
+		l.boardsMu.Lock()
+		if call.err == nil {
+			l.boards[key] = boardsHit{time.Now(), call.obj}
+		}
+		delete(l.boardsIn, key)
+		l.boardsMu.Unlock()
+		close(call.done)
+	}()
+	call.obj, call.err = l.Boards(kind, n)
+	finished = true
+	return call.obj, call.err
 }
 
 var assetNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}\.[a-z0-9]{3,4}$`)
@@ -378,24 +411,14 @@ func (l *Launcher) asset(name string) ([]byte, string, error) {
 		return nil, "", auth.NewError(404, "not_found", "")
 	}
 	defer f.Close()
-	buf := make([]byte, assetMax+1)
-	n, _ := readFull(f, buf)
-	if n > assetMax {
+	data, err := io.ReadAll(io.LimitReader(f, assetMax+1)) // as large as the file, at most one byte past the limit
+	if err != nil {
+		return nil, "", auth.NewError(500, "internal", "").WithDetail(fmt.Sprintf("launcher asset %s not read: %v", name, err))
+	}
+	if len(data) > assetMax {
 		return nil, "", auth.NewError(404, "not_found", "")
 	}
-	return buf[:n], ctype, nil
-}
-
-func readFull(f *os.File, buf []byte) (int, error) {
-	n := 0
-	for n < len(buf) {
-		m, err := f.Read(buf[n:])
-		n += m
-		if err != nil {
-			return n, err
-		}
-	}
-	return n, nil
+	return data, ctype, nil
 }
 
 // qint is the clamped integer query parameter key, default when absent or not a number.
@@ -593,14 +616,14 @@ func (l *Launcher) route(r *Req, method, path string, h http.Header, body []byte
 	now := time.Now().Unix()
 	switch {
 	case p == "/v1/status" && method == "GET":
-		return 200, pyjson.Obj{{K: "env", V: a.Env}, {K: "online", V: c.OnlineCount()}, {K: "auth", V: a.Mode}, {K: "registration", V: a.Registration},
+		return 200, pyjson.Obj{{K: "env", V: a.Env}, {K: "online", V: c.OnlineCount()}, {K: "auth", V: a.Mode}, {K: "registration", V: a.RegistrationMode()},
 			{K: "server", V: serverVersion}, {K: "time", V: now}, {K: "maintenance", V: objAny(l.Config.Get(), "maintenance")}}, ok, nil
 	case p == "/v1/launcher/config" && method == "GET":
 		cf := l.Config.Get()
 		return 200, pyjson.Obj{{K: "env", V: a.Env}, {K: "motd", V: objAny(cf, "motd")}, {K: "links", V: objAny(cf, "links")}, {K: "minLauncher", V: objAny(cf, "minLauncher")},
 			{K: "minShim", V: objAny(cf, "minShim")}, {K: "heroImage", V: objAny(cf, "heroImage")}, {K: "news", V: objAny(cf, "news")},
 			{K: "latestAzimuth", V: objAny(cf, "latestAzimuth")}, {K: "supportedAzimuth", V: objAny(cf, "supportedAzimuth")}, {K: "maintenance", V: objAny(cf, "maintenance")},
-			{K: "online", V: c.OnlineCount()}, {K: "registration", V: a.Registration}, {K: "auth", V: a.Mode}, {K: "lsp", V: l.LspPub}, {K: "game", V: l.GamePub},
+			{K: "online", V: c.OnlineCount()}, {K: "registration", V: a.RegistrationMode()}, {K: "auth", V: a.Mode}, {K: "lsp", V: l.LspPub}, {K: "game", V: l.GamePub},
 			{K: "time", V: now}}, ok, nil
 	case p == "/v1/hotfix" && method == "GET":
 		return 200, l.Hotfix.Get(), ok, nil

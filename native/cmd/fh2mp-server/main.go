@@ -19,7 +19,11 @@ func main() {
 			cfg.Roadtrip = true
 		case a == "--carmeet":
 			cfg.Carmeet = true
+		case a == "--help" || a == "-h":
+			fmt.Println("usage: fh2mp-server [port] [logfile] [--roadtrip] [--carmeet]")
+			return
 		case strings.HasPrefix(a, "--"):
+			fmt.Fprintf(os.Stderr, "fh2mp-server: unknown option %s ignored (options: --roadtrip, --carmeet)\n", a)
 		default:
 			args = append(args, a)
 		}

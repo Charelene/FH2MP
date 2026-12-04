@@ -35,6 +35,7 @@ func Decode(png []byte, maxDim int) (*Image, error) {
 	var idat [][]byte
 	w, h, ctype, have := 0, 0, byte(0), false
 	p := 8
+chunks: // up to IEND: what follows it is not part of the picture (an upload may carry padding there) and is not read
 	for i := 0; p+12 <= len(png); i++ {
 		n := int(binary.BigEndian.Uint32(png[p:]))
 		t := string(png[p+4 : p+8])
@@ -42,6 +43,9 @@ func Decode(png []byte, maxDim int) (*Image, error) {
 			return nil, errors.New("truncated PNG chunk")
 		}
 		d := png[p+8 : p+8+n]
+		if crc32.ChecksumIEEE(png[p+4:p+8+n]) != binary.BigEndian.Uint32(png[p+8+n:]) {
+			return nil, fmt.Errorf("PNG chunk %q fails its CRC", t)
+		}
 		p += 12 + n
 		switch t {
 		case "IHDR":
@@ -62,6 +66,8 @@ func Decode(png []byte, maxDim int) (*Image, error) {
 				return nil, errors.New("no IHDR")
 			}
 			idat = append(idat, d)
+		case "IEND":
+			break chunks
 		}
 	}
 	if !have {
@@ -91,6 +97,7 @@ func Decode(png []byte, maxDim int) (*Image, error) {
 		line := append([]byte(nil), raw[q+1:q+1+stride]...)
 		q += 1 + stride
 		switch f {
+		case 0:
 		case 1:
 			for i := ch; i < stride; i++ {
 				line[i] += line[i-ch]
@@ -123,6 +130,8 @@ func Decode(png []byte, maxDim int) (*Image, error) {
 				}
 				line[i] += byte(pr)
 			}
+		default:
+			return nil, fmt.Errorf("PNG row %d has filter type %d (0 to 4)", y, f)
 		}
 		rows[y] = line
 		prev = line

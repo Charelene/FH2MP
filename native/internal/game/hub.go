@@ -234,10 +234,7 @@ func (h *Hub) WorldFor(lobbyType int, name string) *World {
 	if w, ok := h.Worlds.Get(key); ok {
 		return w
 	}
-	kind := map[int]string{1: "roadtrip", 2: "freeroam", 3: "carmeet"}[lobbyType]
-	if kind == "" {
-		kind = fmt.Sprint(lobbyType)
-	}
+	kind := lobbyKind(lobbyType)
 	short := name
 	if len(short) > 8 {
 		short = short[:8]
@@ -246,10 +243,11 @@ func (h *Hub) WorldFor(lobbyType int, name string) *World {
 		short = "default"
 	}
 	tag := fmt.Sprintf("[%s:%s] ", kind, short)
-	w, err := NewWorld(tag, h.Out, h.Clk, h.Rng, h.Sock, h.Events, h.Sinks, h.Catalog, lobbyType == LobbyTypeRoadTrip, lobbyType == LobbyTypeCarMeet, 0)
+	w, err := NewWorld(tag, h.Out, h.Clk, h.Rng, h.Sock, h.Events, h.Sinks, h.Catalog, isRoadTripType(lobbyType), isCarMeetType(lobbyType), 0)
 	if err != nil {
 		panic(err)
 	}
+	w.Island = isIslandType(lobbyType)
 	k := key
 	w.HubKey = &k
 	w.Hub = h
@@ -260,9 +258,9 @@ func (h *Hub) WorldFor(lobbyType int, name string) *World {
 		}
 		if _, err := os.Stat(gamedb); err == nil {
 			w.RtGamedb = gamedb
-			if cand, err := PickRoadTripCandidates(h.PickRng(), gamedb, 1); err == nil {
+			if cand, err := w.rtPickCandidates(h.PickRng(), 1); err == nil {
 				w.RtCandidates = cand
-				w.Logf("road trip candidates: locations %s events %s classes %s", locsRepr(cand), eventsRepr(cand), intList(cand.Classes[:]))
+				w.Logf("road trip candidates: %s %s events %s classes %s", w.rtOptionsWord(), locsRepr(cand), eventsRepr(cand), intList(cand.Classes[:]))
 			}
 		} else {
 			w.Logf("road trip: no game database (%s); the vote will be empty. Build %s with tools/gamedata/make_roadtrip_db.py or point FH2MP_GAMEDB at gamedbRC.slt", gamedb, roadTripDBPath())
@@ -331,72 +329,6 @@ func (h *Hub) ControlText(text string, replyTo *Addr) {
 		} else {
 			h.Untrust(xuid)
 		}
-	case n == 3 && parts[0] == "tools":
-		tools := map[string]bool{}
-		for _, t := range strings.Split(parts[2], ",") {
-			tools[t] = true
-		}
-		valid := len(tools) > 0
-		for t := range tools {
-			if t != "redline" && t != "nitrosystem" {
-				valid = false
-			}
-		}
-		if !valid || CheaterPoolHours <= 0 {
-			why := "the cheater pool is off"
-			if CheaterPoolHours > 0 {
-				names := make([]string, 0, len(tools))
-				for t := range tools {
-					names = append(names, t)
-				}
-				sort.Strings(names)
-				if len(names) > 4 {
-					names = names[:4]
-				}
-				why = fmt.Sprintf("unknown tool name in %s", strListRepr(names))
-			}
-			h.ctlIgnored(parts, "tools message ignored: "+why)
-			return
-		}
-		xuid, err := parseHex(parts[1])
-		if err != nil {
-			h.ctlIgnored(parts, fmt.Sprintf("tools message ignored: xuid not hex (%v)", err))
-			return
-		}
-		if xuid == 0 {
-			h.ctlIgnored(parts, fmt.Sprintf("tools message ignored: xuid %#x out of range", xuid))
-			return
-		}
-		already := false
-		for _, x := range h.FlaggedNow() {
-			already = already || x == xuid
-		}
-		names := make([]string, 0, len(tools))
-		for t := range tools {
-			names = append(names, t)
-		}
-		sort.Strings(names)
-		h.Flag(xuid, "restricted tools: "+strings.Join(names, ","))
-		mixed := false
-		if !already {
-			for _, w := range h.Worlds.Values() {
-				for _, q := range w.Peers.Values() {
-					if q.Xuid == xuid && !h.worldPoolFits(w, xuid) {
-						mixed = true
-					}
-				}
-			}
-		}
-		if mixed {
-			h.Revoke(xuid)
-		}
-		if replyTo != nil {
-			if mixed {
-				h.ctlReply(replyTo, "tools", []byte("rejoin"))
-			} else {
-				h.ctlReply(replyTo, "tools", []byte("ok"))
-			}
-		}
 	case (n == 3 || n == 4) && parts[0] == "auth":
 		xuid, err := parseHex(parts[1])
 		if err != nil {
@@ -420,7 +352,11 @@ func (h *Hub) ControlText(text string, replyTo *Addr) {
 				keys = map[string]float64{}
 				h.Keys[xuid] = keys
 			}
-			if _, has := keys[string(key)]; len(keys) < 16 || has {
+			_, has := keys[string(key)]
+			if !has && len(keys) >= 16 {
+				h.dropIdleKey(xuid, keys) // a sign-in loop (Encore 2.1.0-2.1.4) leaves a key per replaced session
+			}
+			if len(keys) < 16 || has {
 				keys[string(key)] = until
 			} else {
 				h.ctlIgnored(parts, fmt.Sprintf("ticket key of %#x not stored: the account already has %d live sessions (limit 16), tickets of this one are refused", xuid, len(keys)))
@@ -484,8 +420,8 @@ func (h *Hub) ControlText(text string, replyTo *Addr) {
 			h.ctlIgnored(parts, fmt.Sprintf("run message unreadable (%v)", err))
 			return
 		}
-		if len(h.Runs) >= 20000 {
-			h.Runs = map[uint64]string{}
+		if len(h.Runs) >= xuidMapCap {
+			capXuidMap(&h.Runs, h.liveXuids())
 		}
 		h.Runs[xuid] = diag.RunID(parts[2])
 	case n == 3 && parts[0] == "standins":
@@ -504,8 +440,10 @@ func (h *Hub) ControlText(text string, replyTo *Addr) {
 			return
 		}
 		got, owned, notes := h.parseStandins(parts[2])
-		if len(h.Standins) >= 20000 {
-			h.Standins, h.CustomCars = map[uint64]map[int64]int64{}, map[uint64]map[int64]bool{}
+		if len(h.Standins) >= xuidMapCap {
+			live := h.liveXuids()
+			capXuidMap(&h.Standins, live)
+			capXuidMap(&h.CustomCars, live)
 		}
 		h.Standins[xuid] = got
 		if h.CustomCars == nil {
@@ -545,8 +483,8 @@ func (h *Hub) ControlText(text string, replyTo *Addr) {
 			delete(h.Addons, xuid)
 			return
 		}
-		if len(h.Addons) >= 20000 {
-			h.Addons = map[uint64]map[string]bool{}
+		if len(h.Addons) >= xuidMapCap {
+			capXuidMap(&h.Addons, h.liveXuids())
 		}
 		h.Addons[xuid] = set
 		if fmt.Sprint(had) != fmt.Sprint(set) {
@@ -598,7 +536,7 @@ func (h *Hub) lobbyStatus() pyjson.Obj {
 	var out []row
 	for _, key := range h.Worlds.Keys() {
 		world, _ := h.Worlds.Get(key)
-		if key.Type != 2 && key.Type != LobbyTypeRoadTrip {
+		if !isFreeRoamType(key.Type) && !isRoadTripType(key.Type) {
 			continue
 		}
 		var peers []*Peer
@@ -614,10 +552,7 @@ func (h *Hub) lobbyStatus() pyjson.Obj {
 		if id == "" {
 			id = "default"
 		}
-		kind := "freeroam"
-		if key.Type == LobbyTypeRoadTrip {
-			kind = "roadtrip"
-		}
+		kind := lobbyKind(key.Type)
 		members := []any{}
 		for _, p := range peers {
 			if p.Xuid != 0 {
@@ -625,12 +560,20 @@ func (h *Hub) lobbyStatus() pyjson.Obj {
 			}
 		}
 		obj := pyjson.Obj{{K: "id", V: id}, {K: "kind", V: kind}, {K: "players", V: len(peers)}, {K: "capacity", V: capacity.ForType(key.Type)}, {K: "memberXuids", V: members}}
-		if key.Type == LobbyTypeRoadTrip {
+		if isRoadTripType(key.Type) {
 			st, ok := stages[world.RtState]
 			if !ok {
 				st = "Getting ready"
 			}
+			if world.Island {
+				if world.RtState == RTDestinationVote {
+					st = "Voting for a championship"
+				}
+				st += " on Storm Island"
+			}
 			obj = append(obj, pyjson.Pair{K: "status", V: st}, pyjson.Pair{K: "event", V: world.RtIdx + 1}, pyjson.Pair{K: "events", V: 4})
+		} else if world.Island {
+			obj = append(obj, pyjson.Pair{K: "status", V: "Free roaming on Storm Island"})
 		} else {
 			obj = append(obj, pyjson.Pair{K: "status", V: "Free roaming"})
 		}
@@ -663,6 +606,7 @@ func (h *Hub) mapStatus() pyjson.Obj {
 	status := h.lobbyStatus()
 	lobbies := status[0].V.([]any)
 	rows := map[[2]string]*pyjson.Obj{}
+	copies := make([]*pyjson.Obj, len(lobbies)) // Set can grow a row, so each row is written back to its lobby at the end
 	for i := range lobbies {
 		o := lobbies[i].(pyjson.Obj)
 		id, _ := o.Get("id")
@@ -670,20 +614,22 @@ func (h *Hub) mapStatus() pyjson.Obj {
 		oc := o
 		lobbies[i] = oc
 		rows[[2]string{kind.(string), id.(string)}] = &oc
-		defer func(i int, p *pyjson.Obj) { lobbies[i] = *p }(i, &oc)
+		copies[i] = &oc
 	}
 	for _, key := range h.Worlds.Keys() {
 		world, _ := h.Worlds.Get(key)
-		kind := "freeroam"
-		if key.Type == LobbyTypeRoadTrip {
-			kind = "roadtrip"
-		}
+		kind := lobbyKind(key.Type)
 		name := key.Name
 		if name == "" {
 			name = "default"
 		}
 		if row := rows[[2]string{kind, name}]; row != nil {
 			cars := []any{}
+			if world.Island {
+				// the website's live map is the mainland's: Storm Island positions would land on it in the wrong place
+				row.Set("cars", cars)
+				continue
+			}
 			for _, p := range world.Peers.Values() {
 				if p.Connected && p.Xuid != 0 && p.Pos != nil {
 					var car any
@@ -696,6 +642,9 @@ func (h *Hub) mapStatus() pyjson.Obj {
 			}
 			row.Set("cars", cars)
 		}
+	}
+	for i, p := range copies {
+		lobbies[i] = *p
 	}
 	return status
 }
@@ -753,11 +702,11 @@ func (h *Hub) populationsText() string {
 	return b.String()
 }
 
-// freeRoamLobbies are the lobby names that have a Free Roam world (type 2) with a connected player, in world order.
+// freeRoamLobbies are the lobby names that have a Free Roam world (type 2, or 5 on Storm Island) with a connected player, in world order.
 func (h *Hub) freeRoamLobbies() []string {
 	var out []string
 	for _, key := range h.Worlds.Keys() {
-		if key.Type != LobbyTypeFreeRoam || key.Name == "" {
+		if !isFreeRoamType(key.Type) || key.Name == "" {
 			continue
 		}
 		world, _ := h.Worlds.Get(key)
@@ -1057,7 +1006,7 @@ func (h *Hub) OpenConnectionFields(data []byte) (uint64, int, bool) {
 	if err != nil {
 		return 0, 0, false
 	}
-	if a == 1 || a == 2 || a == 3 {
+	if lobbyTypeKnown(int(a)) {
 		return pid, int(a), true
 	}
 	return pid, h.DefaultType, true
@@ -1110,7 +1059,9 @@ func (h *Hub) Handle(data []byte, addr Addr) {
 			h.refusedOpen(player, addr, h.Clk.Mono(), fmt.Sprintf("this address already holds a connection of %#x", held.Xuid))
 			return
 		}
-		h.replaceConnections(player, addr)
+		if h.UDPAuth == "off" || h.hasValidTicket(player, addr, h.Clk.Mono()) {
+			h.replaceConnections(player, addr)
+		}
 		if held == nil && !h.pendingRoom(addr) {
 			h.refusedOpen(player, addr, h.Clk.Mono(), fmt.Sprintf("too many half-open connections (limit %d in total, %d per address)", MaxPendingPeers, MaxPendingPerIP))
 			return
@@ -1191,6 +1142,11 @@ func (h *Hub) pendingRoom(addr Addr) bool {
 }
 
 // OpenAllowed is the identity check of an OpenConnection.
+func (h *Hub) hasValidTicket(playerID uint64, addr Addr, now float64) bool {
+	held, has := h.Bound[addr]
+	return has && held.until > now && held.xuid == playerID
+}
+
 func (h *Hub) OpenAllowed(playerID uint64, addr Addr) bool {
 	now := h.Clk.Mono()
 	if h.isRevoked(playerID) {
@@ -1224,6 +1180,42 @@ func (h *Hub) refusedOpen(playerID uint64, addr Addr, now float64, why string) {
 	if now-h.authLogGet(addr.IP) > 10 { // the sweep clears the table past 5000 addresses
 		h.AuthLog[addr.IP] = now
 		h.Idle.Warnf("auth: refused OpenConnection of %#x from %s (%s; mode %s)", playerID, addr.IP, why, h.UDPAuth)
+	}
+}
+
+// xuidMapCap bounds the per-player tables the account service fills (runs, stand-ins, custom cars, add-ons): far above any real player count.
+const xuidMapCap = 20000
+
+// liveXuids is every player with a connected game connection or a sign-in that has not expired.
+func (h *Hub) liveXuids() map[uint64]bool {
+	live := map[uint64]bool{}
+	now := h.Clk.Mono()
+	for x, e := range h.Authed {
+		if e.until > now {
+			live[x] = true
+		}
+	}
+	for _, w := range h.Worlds.Values() {
+		for _, p := range w.Peers.Values() {
+			if p.Connected && p.Xuid != 0 {
+				live[p.Xuid] = true
+			}
+		}
+	}
+	return live
+}
+
+// capXuidMap makes room in a full per-player table: the entries of players who are not live go; only when every entry is live is the table
+// emptied (as before), so a full table never drops the state of the players who are playing while others' entries could go instead.
+func capXuidMap[V any](m *map[uint64]V, live map[uint64]bool) {
+	n := len(*m)
+	for x := range *m {
+		if !live[x] {
+			delete(*m, x)
+		}
+	}
+	if len(*m) == n {
+		*m = map[uint64]V{}
 	}
 }
 
@@ -1296,8 +1288,9 @@ func (h *Hub) ownerRoom(w *World, addr *Addr) bool {
 }
 
 // followType is the lobby type of the world a player assigned to `name` goes to: the one its game asks for, except for a private game's
-// member (Follow) when that world has nobody else and another world of that name has players: then that one's (the host's private Free Roam
-// or Road Trip). The world tells the game its lobby type at the handshake.
+// member (Follow) when that world has nobody else and another world of that name on the same side has players: then that one's (the host's
+// private Free Roam or Road Trip). The world tells the game its lobby type at the handshake. It never crosses between the mainland and
+// Storm Island: the game loads the map of the type it asked for.
 func (h *Hub) followType(player uint64, ltype int, name string, addr Addr) int {
 	if !h.Follow[player] {
 		return ltype
@@ -1306,7 +1299,7 @@ func (h *Hub) followType(player uint64, ltype int, name string, addr Addr) int {
 		return ltype
 	}
 	for _, k := range h.Worlds.Keys() {
-		if k.Name == name && k.Type != ltype {
+		if k.Name == name && k.Type != ltype && sameSide(k.Type, ltype) {
 			if w, _ := h.Worlds.Get(k); w != nil && h.worldLoad(w, &addr) > 0 {
 				h.Log(fmt.Sprintf("%#x asks for lobby type %d in %.8s, where only the lobby type %d world has players (a private game): it goes there", player, ltype, name, k.Type))
 				return k.Type
@@ -1342,12 +1335,40 @@ func (h *Hub) openWorldFor(lobbyType int, playerID uint64, addr *Addr) *World {
 	return h.WorldFor(lobbyType, fmt.Sprintf("auto%d", h.autoWorlds))
 }
 
+// dropIdleKey removes the account's key that expires first among those no live game connection is bound to; none goes when every key has one.
+func (h *Hub) dropIdleKey(xuid uint64, keys map[string]float64) {
+	live := map[string]bool{}
+	for addr, b := range h.Bound {
+		if b.xuid == xuid && h.Route.Has(addr) {
+			live[b.key] = true
+		}
+	}
+	idle, first := "", 0.0
+	for k, until := range keys {
+		if !live[k] && (idle == "" || until < first) {
+			idle, first = k, until
+		}
+	}
+	if idle != "" {
+		delete(keys, idle)
+	}
+}
+
 // Sweep expires tickets, sign-ins and nonces and closes empty worlds (once a second).
 func (h *Hub) Sweep() {
 	now := h.Clk.Mono()
 	for x, e := range h.Authed {
 		if e.until < now {
 			delete(h.Authed, x)
+		}
+	}
+	// a key stays valid while its game connection is up: the LSP renews keys only on signed-in requests, and Free Roam can go 10 min
+	// without one (prod 2026-11-27: lights, horn and mods refused for the last 48 min of a 64 min session); a sign-out deletes the key
+	for addr, b := range h.Bound {
+		if keys := h.Keys[b.xuid]; keys != nil && h.Route.Has(addr) {
+			if until, ok := keys[b.key]; ok && until < now+AuthTTLSeconds {
+				keys[b.key] = now + AuthTTLSeconds
+			}
 		}
 	}
 	for x, keys := range h.Keys {

@@ -73,7 +73,7 @@ func startServer(t *testing.T) (*Server, string) {
 	t.Setenv("FH2MP_TUNNEL_PORT", itoa(tp))
 	t.Setenv("FH2MP_CONTROL_PORT", "0")
 	t.Setenv("FH2MP_UDP_AUTH", "off")
-	s, err := New(Config{Port: 0})
+	s, err := New(Config{Port: 0, BindIP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,5 +204,27 @@ func TestTunnelKeepsAConnectionCarryingSideChannelTraffic(t *testing.T) {
 	}
 	if closed(side, 1500*time.Millisecond) {
 		t.Fatal("a connection carrying signed side-channel traffic was closed after the hello time")
+	}
+}
+
+// With UDP auth not "required" anybody may open a tunnel connection; only maxUnproven of them may wait for their first game connection at once.
+func TestTunnelLimitsConnectionsThatProvedNothing(t *testing.T) {
+	old := maxUnproven
+	maxUnproven = 1
+	t.Cleanup(func() { maxUnproven = old })
+	_, addr := startServer(t)
+	first, err := net.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	time.Sleep(200 * time.Millisecond)
+	second, _ := net.Dial("tcp4", addr)
+	defer second.Close()
+	if !closed(second, 2*time.Second) {
+		t.Fatal("a second connection with nothing proven must be refused while the first waits")
+	}
+	if closed(first, 300*time.Millisecond) {
+		t.Fatal("the first connection was closed")
 	}
 }

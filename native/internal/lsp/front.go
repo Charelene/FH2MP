@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -9,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,19 +64,13 @@ func inList(l []string, s string) bool {
 
 // frontState is the front's memory of what it has already told the log or the game server.
 type frontState struct {
-	mu            sync.Mutex
-	oldRemoved    map[int64]time.Time
-	ownCars       map[int64]time.Time
-	standinsGone  map[int64]bool   // players whose stand-in list the game server was told to forget (their game runs the server's database)
-	addons        map[int64]string // the add-on each player's game database was last announced with to the game server ("-" none)
-	toolsAnnounce map[int64]toolsEntry
-	authAnnounce  map[authKey]time.Time
-	lastPoll      map[string]uint64
-}
-
-type toolsEntry struct {
-	tools string
-	at    time.Time
+	mu           sync.Mutex
+	oldRemoved   map[int64]time.Time
+	ownCars      map[int64]time.Time
+	standinsGone map[int64]bool   // players whose stand-in list the game server was told to forget (their game runs the server's database)
+	addons       map[int64]string // the add-on each player's game database was last announced with to the game server ("-" none)
+	authAnnounce map[authKey]time.Time
+	lastPoll     map[string]uint64
 }
 
 type authKey struct {
@@ -263,10 +257,7 @@ func (c *Core) handle(rw respWriter, r *Req, req *http.Request) {
 	if v := h.Get("X-FH2MP-Guards"); v != "" { // how often each of the shim's crash guards fired in this game (guardcounts.go)
 		c.noteGuardCounts(r, v, clientIP(req))
 	}
-	n := req.ContentLength
-	if n < 0 {
-		n = 0
-	}
+	n := req.ContentLength // -1: a chunked body, whose length shows only as it is read
 	limit := int64(ugc.MaxRequestBody)
 	if strings.HasPrefix(path, "/v1/") && c.Launcher != nil {
 		limit = c.Launcher.BodyLimit(path)
@@ -275,17 +266,32 @@ func (c *Core) handle(rw respWriter, r *Req, req *http.Request) {
 	if strings.HasPrefix(path, "/ops/") {
 		shown = min(limit, 65536)
 	}
-	if n > limit || (strings.HasPrefix(path, "/ops/") && n > 65536) {
-		c.LogEvery(r, "too-large/"+cut(rawPath, 40), 300, fmt.Sprintf("  refused: 413 too_large: %s %s announces %d bytes, limit %d", req.Method, short, n, shown), diag.Warn, "")
+	tooLarge := func(what string) {
+		c.LogEvery(r, "too-large/"+cut(rawPath, 40), 300, fmt.Sprintf("  refused: 413 too_large: %s %s %s, limit %d", req.Method, short, what, shown), diag.Warn, "")
 		rw.w.Header().Set("Connection", "close")
 		rw.json(413, pyjson.Obj{{K: "error", V: "too_large"}}, "")
+	}
+	if n > shown {
+		tooLarge(fmt.Sprintf("announces %d bytes", n))
 		return
 	}
 	var body []byte
-	if n > 0 {
-		body = make([]byte, n)
-		if _, err := io.ReadFull(req.Body, body); err != nil {
+	if n != 0 {
+		// read up to one byte past the limit, into a buffer that grows with what arrives (a large announced length allocates nothing up front)
+		buf := bytes.NewBuffer(make([]byte, 0, min(max(n, 0), 1<<20)))
+		got, err := buf.ReadFrom(io.LimitReader(req.Body, shown+1))
+		if err != nil {
 			panic(err)
+		}
+		if got > shown {
+			tooLarge("sends more bytes than that (a chunked body)")
+			return
+		}
+		if n > 0 && got < n {
+			panic(io.ErrUnexpectedEOF) // the client went away before its announced length (the recover above logs it as gone)
+		}
+		if got > 0 {
+			body = buf.Bytes()
 		}
 	}
 	proxied := h.Get("X-Real-IP") != "" || h.Get("X-Forwarded-For") != ""
@@ -364,12 +370,16 @@ func (c *Core) handle(rw respWriter, r *Req, req *http.Request) {
 	case host == "gameserverms.xboxlive.com" && strings.HasSuffix(trail, "/clusters"):
 		out, ctype = gsmsCluster(), "application/json"
 		c.Log(r, "  GSMS cluster -> "+string(out))
+		caller := ""
+		if r.Xuid != 0 {
+			caller = fmt.Sprint(r.Xuid)
+		}
 		if sid := clusterSessionID(body); sid == "" {
 			c.Warn(r, "  GSMS cluster: the request names no session, so no server is written into one")
-		} else if c.Xbl.AllocateServer(sid) {
+		} else if c.Xbl.AllocateServerFor(sid, caller) {
 			c.Log(r, "  GSMS cluster: the allocated server is now in session "+sid)
 		} else {
-			c.Warn(r, "  GSMS cluster: session "+sid+" is not known, so the server is not written into it")
+			c.Warn(r, "  GSMS cluster: session "+sid+" is not known or not owned by caller, so the server is not written into it")
 		}
 	case host == "client-strings.xboxlive.com" && strings.HasSuffix(trail, "/system/strings/validate"):
 		verified, err := verifyStrings(body)
@@ -726,7 +736,7 @@ func (c *Core) removeOldClient(r *Req, req *http.Request) {
 	if token == "" || c.Auth == nil {
 		return
 	}
-	acct, err := c.Auth.Authenticate(token, clientIP(req))
+	acct, err := c.Auth.AuthenticateGame(token, clientIP(req))
 	if err != nil {
 		if _, ok := err.(*auth.Error); ok {
 			return
@@ -853,70 +863,8 @@ func (c *Core) restrictedToolsOK(rw respWriter, r *Req, req *http.Request, acct 
 		rw.json(426, pyjson.Obj{{K: "error", V: "tool_check_required"}, {K: "message", V: "Update FH2MP and restart the game from the launcher."}}, "")
 		return false
 	}
-	set := map[string]bool{}
-	for _, t := range tokens[1:] {
-		set[t] = true
-	}
-	var tools []string
-	for t := range set {
-		tools = append(tools, t)
-	}
-	sort.Strings(tools)
-	var unknown []string
-	for _, t := range tools {
-		if t != "redline" && t != "nitrosystem" {
-			unknown = append(unknown, t)
-		}
-	}
-	if len(unknown) > 0 {
-		l := make([]any, len(unknown))
-		for i, u := range unknown {
-			l[i] = u
-		}
-		c.LogEvery(r, fmt.Sprintf("tools-400/%d", acct.Xuid), 300, fmt.Sprintf("  refused: 400 bad_tool_report: xuid=%#x reported unknown tool(s) %s, known are redline and nitrosystem (shim %s)",
-			acct.Xuid, pyjson.PyRepr(l), c.shimOrNone(r)), diag.Warn, "")
-		rw.json(400, pyjson.Obj{{K: "error", V: "bad_tool_report"}}, "")
-		return false
-	}
-	// Older shims still report Redline.exe and NitroSystem; neither is a restricted tool any more (user decisions 2026-11-05 and
-	// 2026-11-07: NitroSystem is offline-only on FH2 Mod Platform 2.8.0, and the shim saw its DLL loaded although the platform held it back).
-	kept := tools[:0]
-	for _, t := range tools {
-		if t != "redline" && t != "nitrosystem" {
-			kept = append(kept, t)
-		}
-	}
-	tools = kept
-	if len(tools) == 0 {
-		return true
-	}
-	joined := strings.Join(tools, ",")
-	f := &c.front
-	f.mu.Lock()
-	old, had := f.toolsAnnounce[acct.Xuid]
-	f.mu.Unlock()
-	if had && old.tools == joined && time.Since(old.at) < time.Minute {
-		return true
-	}
-	result := c.Xbl.QuarantineTools(acct.Xuid, tools)
-	if result == "" {
-		c.LogEvery(r, fmt.Sprintf("tools-503/%d", acct.Xuid), 60, fmt.Sprintf("  refused: 503 pool_unavailable: xuid=%#x reports %s but the game server did not answer the quarantine query, so the player cannot be placed in a pool",
-			acct.Xuid, joined), diag.Error, "")
-		rw.json(503, pyjson.Obj{{K: "error", V: "pool_unavailable"}, {K: "message", V: "Matchmaking is unavailable. Please try again later."}}, "")
-		return false
-	}
-	f.mu.Lock()
-	if f.toolsAnnounce == nil || len(f.toolsAnnounce) >= 10000 {
-		f.toolsAnnounce = map[int64]toolsEntry{}
-	}
-	f.toolsAnnounce[acct.Xuid] = toolsEntry{joined, time.Now()}
-	f.mu.Unlock()
-	if result == "rejoin" {
-		c.Log(r, fmt.Sprintf("  tools: xuid=%#x reports %s: moved to the restricted pool, dropped from matchmaking until the game restarts", acct.Xuid, joined))
-		c.Xbl.DropPlayer(fmt.Sprint(acct.Xuid))
-		rw.json(409, pyjson.Obj{{K: "error", V: "pool_changed"}, {K: "message", V: "Restart the game from the launcher to join the restricted matchmaking pool."}}, "")
-		return false
-	}
+	// Older shims list tools after "v1" (redline, nitrosystem). No tool is restricted any more (Redline.exe since 2026-11-05, NitroSystem since
+	// 2026-11-07: offline-only on FH2 Mod Platform 2.8.0), so whatever follows "v1" is accepted and nothing is reported to the game server.
 	return true
 }
 
@@ -953,7 +901,7 @@ func (c *Core) identify(rw respWriter, r *Req, req *http.Request) bool {
 	token := h.Get("X-FH2MP-Token")
 	if c.Auth != nil && c.Auth.Mode != "off" {
 		if token != "" {
-			acct, err := c.Auth.Authenticate(token, clientIP(req))
+			acct, err := c.Auth.AuthenticateGame(token, clientIP(req))
 			if err != nil {
 				ae, ok := err.(*auth.Error)
 				if !ok {
@@ -1064,11 +1012,14 @@ func (c *Core) OnLogin(xuid int64, ip, token string) {
 	c.AnnounceAuth(xuid, ip, token, "")
 }
 
-// OnLogout is a launcher signing out (after the game exits, or a profile window closed): the connections that session's ticket opened end, and the
-// player's seats in lobby sessions, reservations and tickets go (xbl.DropPlayer). An account has one live session (a sign-in deletes the older ones,
-// auth.Login), so after its logout no game of the account is online; a game that ended without leaving its lobby session (closed window, crash) would
-// otherwise stay an active member for up to xbl.ActiveMemberIdleSeconds and fill the lobby for the games that read the session (prod 2026-11-09,
-// see xbl.CountSessionMembers).
+// OnLogout is a launcher signing out (after the game exits, or a profile window closed): the connections that session's ticket opened end, and,
+// when no other session of the account is live, the player's seats in lobby sessions, reservations and tickets go (xbl.DropPlayer).
+//
+// A sign-in no longer ends every other session: one the game is using stays alive (auth.Login, auth.SessionLiveS), so a running game can still
+// hold a session here when the launcher that signed in later signs out again. Its seats, reservations and tickets are still in use, so the
+// account-wide cleanup waits for the account's last live session; that session's own game ending leaves them to xbl's idle sweep
+// (xbl.ActiveMemberIdleSeconds), the same as a game that closes its window or crashes. A game that ended without leaving its lobby session
+// would otherwise fill the lobby for up to that timeout (prod 2026-11-09, see xbl.CountSessionMembers).
 func (c *Core) OnLogout(xuid int64, token string) {
 	tkey := auth.UdpTicketKey(token)
 	f := &c.front
@@ -1080,6 +1031,17 @@ func (c *Core) OnLogout(xuid int64, token string) {
 	}
 	f.mu.Unlock()
 	c.Xbl.AnnounceLogout(xuid, tkey)
+	if c.Auth != nil {
+		n, err := c.Auth.LiveSessions(xuid)
+		if err != nil {
+			// Unknown: keep the seats rather than risk disrupting a game that is still using them; the idle sweep ends them later.
+			c.Warn(nil, fmt.Sprintf("auth: sessions of %#x after a logout: %v; the account's lobby state is left alone", xuid, err))
+			return
+		}
+		if n > 0 {
+			return
+		}
+	}
 	c.Xbl.DropPlayer(fmt.Sprint(xuid))
 }
 

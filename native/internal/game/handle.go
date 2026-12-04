@@ -1,6 +1,8 @@
 package game
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -70,6 +72,21 @@ func hexOf(p bits.Int, size int) string {
 	return hex.EncodeToString(b)
 }
 
+func (w *World) nextServerCounter() uint64 {
+	if !RandomServerCounter {
+		return w.ServerCounter
+	}
+	var b [4]byte
+	for {
+		if _, err := rand.Read(b[:]); err != nil {
+			return w.ServerCounter
+		}
+		if v := uint64(binary.LittleEndian.Uint32(b[:])); v != 0 {
+			return v
+		}
+	}
+}
+
 // Handle is Server.handle: one datagram from addr.
 func (w *World) Handle(data []byte, addr Addr) {
 	w.rx = rxState{nil, len(data), nil}
@@ -127,6 +144,7 @@ func (w *World) Handle(data []byte, addr Addr) {
 	types := []int{}
 	w.rx = rxState{peer, len(data), types}
 	broke := false
+	sawOpen := false
 loop:
 	for n := 0; n < int(hdr.Count) && peer.State != PeerRemoved; n++ { // a removed peer handles nothing further from this datagram
 		mt, err := br.Bits(7)
@@ -247,12 +265,17 @@ loop:
 			flag2 := r.bits(2)
 			playerID := r.bits(64)
 			a, b, counter := r.bits(32), r.bits(32), r.bits(32)
+			if n > 0 {
+				w.Noise(fmt.Sprintf("%d secondary OpenConnection in multi-message datagram ignored (xuid %#x)", addr.Port, playerID), diag.Warn)
+				continue
+			}
 			if !w.OpenAllowed(playerID, addr) {
 				if !peer.Connected {
 					w.Peers.Delete(addr)
 				}
 				return
 			}
+			sawOpen = true
 			if peer.Connected {
 				w.Logf("%d reconnect: resetting peer state (owner %d xuid %#x, connected %.0f s, last packet %.1f s ago)", addr.Port, peer.Owner, peer.Xuid,
 					w.Mono()-peer.ConnectedAt, w.Mono()-peer.LastRx)
@@ -267,19 +290,30 @@ loop:
 				result = ResultGameMismatch
 			}
 			peer.ClientCounter = counter
+			peer.ServerCounter = w.nextServerCounter()
 			peer.Xuid = playerID
 			switch {
-			case (a == 1 || a == 2 || a == 3) && w.HubKey != nil && w.HubKey.Type >= 1 && w.HubKey.Type <= 3 && w.HubKey.Type != int(a):
+			case lobbyTypeKnown(int(a)) && w.HubKey != nil && lobbyTypeKnown(w.HubKey.Type) && w.HubKey.Type != int(a) && sameSide(w.HubKey.Type, int(a)):
 				// the hub sent a private game's member here although its game asked for another lobby type (followType): this world's
 				// type is what the handshake tells it
 				peer.LobbyType, peer.ClaimedLobbyType = w.HubKey.Type, int(a)
 				w.Logf("%d OpenConnection asks for lobby type %d; this world is lobby type %d, which the handshake tells the game", addr.Port, a, w.HubKey.Type)
-			case a == 1 || a == 2 || a == 3:
+			case lobbyTypeKnown(int(a)):
+				if w.HubKey != nil && lobbyTypeKnown(w.HubKey.Type) && !sameSide(w.HubKey.Type, int(a)) {
+					// followType never crosses sides; a game on the other side keeps its own type so that it does not load the wrong map
+					w.Warnf("%d OpenConnection of %#x asks for lobby type %d in this lobby type %d world (one is Storm Island, the other the mainland): its own type is kept", addr.Port, playerID, a, w.HubKey.Type)
+				}
 				peer.LobbyType = int(a)
+			case w.Carmeet && w.Island:
+				peer.LobbyType = LobbyTypeIslandCarMeet
 			case w.Carmeet:
 				peer.LobbyType = LobbyTypeCarMeet
+			case w.Roadtrip && w.Island:
+				peer.LobbyType = LobbyTypeIslandRoadTrip
 			case w.Roadtrip:
 				peer.LobbyType = LobbyTypeRoadTrip
+			case w.Island:
+				peer.LobbyType = LobbyTypeIslandFreeRoam
 			default:
 				peer.LobbyType = 2
 			}
@@ -295,14 +329,20 @@ loop:
 			} else {
 				w.Warn(line + fmt.Sprintf("; REFUSED: client game %s, this server serves %s", pyReprStr(game), pyReprStr(netv2.GameString)))
 			}
-			replies = append(replies, netv2.OpenConnectionResponse(flag2, uint64(result), counter, w.ServerCounter))
+			replies = append(replies, netv2.OpenConnectionResponse(flag2, uint64(result), counter, peer.ServerCounter))
 		case mtype == netv2.MsgOpenConnectionResponse:
 			_ = r.bits(2)
 			code := r.bits(3)
 			echo, theirs := r.bits(32), r.bits(32)
 			w.Logf("%d OpenConnectionResponse code=%d echo=%d counter=%d", addr.Port, code, echo, theirs)
-			if code == ResponseAck && !peer.Connected && echo != w.ServerCounter {
-				w.Noise(fmt.Sprintf("%d OpenConnectionResponse with echo %d, expected %d: ignored (xuid %#x, handshake open %.1f s)", addr.Port, echo, w.ServerCounter, peer.Xuid, w.Mono()-peer.OpenedAt), diag.Warn)
+			expected := peer.ServerCounter
+			if expected == 0 {
+				expected = w.ServerCounter
+			}
+			if code == ResponseAck && !peer.Connected && sawOpen {
+				w.Noise(fmt.Sprintf("%d OpenConnectionResponse in the same datagram as OpenConnection: ignored (xuid %#x)", addr.Port, peer.Xuid), diag.Warn)
+			} else if code == ResponseAck && !peer.Connected && echo != expected {
+				w.Noise(fmt.Sprintf("%d OpenConnectionResponse with echo %d, expected %d: ignored (xuid %#x, handshake open %.1f s)", addr.Port, echo, expected, peer.Xuid, w.Mono()-peer.OpenedAt), diag.Warn)
 			} else if code == ResponseAck && !peer.Connected && (peer.OpenResult == nil || *peer.OpenResult != ResultOK) {
 				res := "none"
 				if peer.OpenResult != nil {
@@ -321,6 +361,10 @@ loop:
 				peer.Owner = owner
 				w.setPeerState(peer, PeerConnected, "handshake ack")
 				peer.ConnectedAt = w.Mono()
+				if w.Hub != nil && peer.Xuid != 0 {
+					xuid, keep := peer.Xuid, peer.Addr
+					w.Hub.Defer(func() { w.Hub.replaceConnections(xuid, keep) })
+				}
 				run := w.runOf(peer.Xuid)
 				runS := ""
 				if run != "" {
@@ -333,16 +377,16 @@ loop:
 					w.Logf("%d %d object(s) sent before the handshake ended: relayed now under owner %d", addr.Port, peer.Objs.Len(), peer.Owner)
 					w.RelayHeldObjects(peer)
 				}
-				replies = append(replies, netv2.TimeSync(0, uint64(w.NowMs())), netv2.ConnectionSyncDone(w.ServerCounter))
+				replies = append(replies, netv2.TimeSync(0, uint64(w.NowMs())), netv2.ConnectionSyncDone(expected))
 				replies = append(replies, netv2.SessionHostCreate(1, w.sessionHostCreateVars(peer)))
 				replies = append(replies, netv2.WeatherCreate(uint64(peer.WxSeq), w.Wx))
-				if !w.Roadtrip && peer.LobbyType != LobbyTypeCarMeet {
+				if !w.Roadtrip && !isCarMeetType(peer.LobbyType) {
 					peer.BlSlotSeq = 1
 					replies = append(replies, netv2.ObjectMessage(netv2.MsgObjectCreate, bucketlist.Router, 0, bucketlist.TypeSlotArray, uint64(peer.BlSlotSeq),
 						bucketlist.IDBits, bucketlist.TypeBits, w.Coop.Slots.Writer(w.Coop.Slots.Used())))
 				}
 				peer.WxReady = true
-				if peer.LobbyType == LobbyTypeCarMeet {
+				if isCarMeetType(peer.LobbyType) {
 					replies = append(replies, netv2.CarMeetCreate(1, nil))
 				}
 				w.Debugf("handshake", "%d -> TimeSync, ConnectionSyncDone, SessionHost + Weather create", addr.Port)
@@ -479,6 +523,14 @@ loop:
 				peer.DupRequests++
 			}
 			busy := w.CloseFinishedEvent()
+			if !w.Roadtrip {
+				w.SetLastMan(peer.wantsLastMan(w.Mono()), peer, "its Game Type at the race request", false)
+				if n := w.lastManLobby(); w.LastMan && n < LastManMinPlayers {
+					w.refuseLastMan(peer, n, "race request")
+					w.Logf("%d MsgRequestRace (owner %d) ignored: Last Man Standing needs %d players, %d here", addr.Port, peer.Owner, LastManMinPlayers, n)
+					continue
+				}
+			}
 			w.AcceptRequestedOptions(peer)
 			if !w.Roadtrip {
 				w.GameOptionsOwner = peer
@@ -779,10 +831,12 @@ loop:
 				continue
 			}
 			if w.Leader == peer && w.Event == nil && w.Private {
+				w.LastMan = false // the cancelled event's game type goes with it (lastman.go)
 				w.ReleaseOptions(peer, "the leader cancelled the event setup")
 				w.Logf("%d DropLeadership (owner %d): the event options are taken back; a private game's leader stays its leader", addr.Port, peer.Owner)
 			} else if w.Leader == peer && w.Event == nil {
 				w.SetLeader(nil, "dropped leadership")
+				w.LastMan = false // the cancelled event's game type goes with it (lastman.go)
 				w.ReleaseOptions(peer, "dropped leadership")
 			} else {
 				why := "it is not the leader"

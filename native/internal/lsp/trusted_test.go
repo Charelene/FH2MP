@@ -18,7 +18,7 @@ type trustHub struct {
 }
 
 func (h *trustHub) Populations() (map[string][]string, bool) { return map[string][]string{}, true }
-func (h *trustHub) Tools(string) string                      { return "" }
+func (h *trustHub) ControlThenQuery(c, q string) pyjson.Obj  { h.Control(c); return h.Query(q) }
 func (h *trustHub) Control(text string) {
 	h.control = append(h.control, text)
 	if verb, x, ok := strings.Cut(text, " "); ok && verb == "trust" {

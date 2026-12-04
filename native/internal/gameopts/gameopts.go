@@ -457,6 +457,22 @@ func BoundedLaps(size int, payload bits.Int, def int64, fixed *int64, defaultEnd
 	return size, payload, laps, nil
 }
 
+// EndConditionElimination is EndConditionType 3 (enum registration game+0x112a50): the game's own race-style Elimination end condition
+// (CEliminationEndCondition game+0x97d0e0), which the server offers as Last Man Standing.
+const EndConditionElimination = 3
+
+// ForceEndCondition writes the end condition type into the options, leaving every other variable as it is (the lap count included).
+func ForceEndCondition(size int, payload bits.Int, condition uint64) (int, bits.Int, error) {
+	if condition < 1 || condition > 6 {
+		return 0, nil, bad("invalid GameOptions end condition")
+	}
+	li, err := lapFields(size, payload)
+	if err != nil {
+		return 0, nil, err
+	}
+	return writeField(size, payload, li.endOffset, EndConditionID, 3, condition, li.endType != nil)
+}
+
 // NumTeams is num_teams: NumTeams the leader chose, or ok=false when the options do not carry it.
 func NumTeams(size int, payload bits.Int) (uint64, bool) {
 	for o := 0; o <= size-(2*IDBits+2); o++ {
@@ -477,3 +493,63 @@ func TeamsOn(o *Options) bool {
 }
 
 var _ = errors.New
+
+// GameTypePresetID is the first variable of GameOptions (u8): EGameTypePreset (enum registration game+0x111f30): 0 Custom, 1 CircuitRace, 2 TimedRace,
+// 4 Drift, 5 MultiClass, 6-8 the tag games, 9 Elimination. The game's own Elimination preset (GameOptionPresets.xml) carries 9 with end condition 3.
+const (
+	GameTypePresetID          = 0
+	GameTypePresetElimination = 9
+)
+
+// GameTypePreset is the options' preset; ok=false when they do not carry one.
+func GameTypePreset(size int, payload bits.Int) (uint64, bool, error) {
+	f, err := Fields(size, payload)
+	if err != nil {
+		return 0, false, err
+	}
+	v, ok := f[GameTypePresetID]
+	if !ok {
+		return 0, false, nil
+	}
+	return v.Value.Uint64(), true, nil
+}
+
+// ForceGameTypePreset writes the preset (variable 0, so it goes first) and leaves every other variable as it is.
+func ForceGameTypePreset(size int, payload bits.Int, preset uint64) (int, bits.Int, error) {
+	_, present, err := GameTypePreset(size, payload)
+	if err != nil {
+		return 0, nil, err
+	}
+	return writeField(size, payload, 0, GameTypePresetID, 8, preset, present)
+}
+
+// ScoringBiggerIsBetterID is the ScoringOptions variable the game's Elimination preset sets to 0 beside Type TimeBased (GameOptionPresets.xml). The id
+// is inferred from the widths that follow EndConditionOptions (424 Type u4, 425 u1, 426 u1, 427 u1, then NumTeams 428) and the order of the preset's
+// attributes, not read from a write [G].
+const ScoringBiggerIsBetterID = 425
+
+// Var is the value of one variable; ok=false when the options do not carry it.
+func Var(size int, payload bits.Int, id int) (uint64, bool, error) {
+	f, err := Fields(size, payload)
+	if err != nil {
+		return 0, false, err
+	}
+	v, ok := f[id]
+	if !ok {
+		return 0, false, nil
+	}
+	return v.Value.Uint64(), true, nil
+}
+
+// SetVar writes one variable (inserting it in id order when absent) and leaves every other variable as it is.
+func SetVar(size int, payload bits.Int, id int, value uint64) (int, bits.Int, error) {
+	if id < 0 || id >= len(optionWidths) || optionWidths[id] < 0 {
+		return 0, nil, bad("not a plain GameOptions variable")
+	}
+	f, err := Fields(size, payload)
+	if err != nil {
+		return 0, nil, err
+	}
+	f[id] = Field{Width: optionWidths[id], Value: bits.FromUint64(value)}
+	return EncodeFields(f)
+}

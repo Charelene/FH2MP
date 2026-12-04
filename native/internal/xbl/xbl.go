@@ -69,8 +69,8 @@ type Hub interface {
 	Control(text string)
 	// Query asks for a JSON summary ("lobbies", "positions"); nil when there is no usable answer.
 	Query(command string) pyjson.Obj
-	// Tools reports tools used by a player and returns the hub's reply ("" = no answer).
-	Tools(text string) string
+	// ControlThenQuery sends a control datagram, then the query, on one socket; the answer already reflects the control message (nil = none).
+	ControlThenQuery(control, command string) pyjson.Obj
 }
 
 // Session is the stored record of a session.
@@ -564,6 +564,11 @@ func ServersBlock() pyjson.Obj { return ToJSON(serversBlock()).(pyjson.Obj) }
 // named after the session, and so does everyone who later writes itself into it (an invited friend). That holds wherever it was started
 // from: two players of one Car Meet who each chose Private Free Roam got the meet's world, together and uninvited (dev 2026-11-12 14:50).
 func (s *Server) AllocateServer(sessionPath string) bool {
+	return s.AllocateServerFor(sessionPath, "")
+}
+
+// AllocateServerFor attaches our game server to a session when caller xuid (if non-empty) owns or belongs to it.
+func (s *Server) AllocateServerFor(sessionPath, xuid string) bool {
 	key, ok := ParsePath(sessionPath)
 	if !ok {
 		return false
@@ -572,6 +577,11 @@ func (s *Server) AllocateServer(sessionPath string) bool {
 	rec := s.sessions[lowerKey(key)]
 	if rec == nil {
 		s.mu.Unlock()
+		return false
+	}
+	if xuid != "" && rec.Owner != xuid && !rec.Members.Has(xuid) {
+		s.mu.Unlock()
+		s.every(mpsdLog, "warn", "refuse/allocate", RefusalLogSeconds, fmt.Sprintf("GSMS allocate refused for %s/%.8s ", key[1], key[2])+kv(f("xuid", xuid), f("owner", nilIfEmpty(rec.Owner))))
 		return false
 	}
 	rec.Servers = serversBlock()
@@ -730,6 +740,14 @@ func (s *Server) putSession(path string, body []byte, xuid string) (int, pyjson.
 				st, _ := s.refuse(403, &key, xuid, "not a member of this session and not joining it", f("owner", nilIfEmpty(cur.Owner)), f("members", cur.Members.Len()))
 				return st, nil, nil
 			}
+			if !isMember && joining && cur.World != "" {
+				h := s.holds[xuid]
+				invited := h != nil && h.Private && strings.EqualFold(h.ID, cur.World) && float64(h.ExpiresAt) > s.Now()
+				if !invited {
+					st, _ := s.refuse(403, &key, xuid, "not invited to this private game", f("owner", nilIfEmpty(cur.Owner)))
+					return st, nil, nil
+				}
+			}
 			if !isMember && (req.Has("constants") || req.Has("properties") || req.Has("servers")) {
 				var parts []string
 				for _, p := range []string{"constants", "properties", "servers"} {
@@ -738,6 +756,28 @@ func (s *Server) putSession(path string, body []byte, xuid string) (int, pyjson.
 					}
 				}
 				st, _ := s.refuse(403, &key, xuid, "joins and rewrites the session in one request", f("parts", strings.Join(parts, ",")))
+				return st, nil, nil
+			}
+			// Server-owned public lobbies (cur.Owner == "") must never have session-level constants/properties/servers rewritten by members;
+			// player-owned sessions keep constants and servers owner-only while letting existing members update properties (op 32).
+			if cur.Owner == "" && (req.Has("constants") || req.Has("properties") || req.Has("servers")) {
+				var parts []string
+				for _, p := range []string{"constants", "properties", "servers"} {
+					if req.Has(p) {
+						parts = append(parts, p)
+					}
+				}
+				st, _ := s.refuse(403, &key, xuid, "cannot rewrite a server-owned lobby", f("parts", strings.Join(parts, ",")))
+				return st, nil, nil
+			}
+			if cur.Owner != "" && cur.Owner != xuid && (req.Has("constants") || req.Has("servers")) {
+				var parts []string
+				for _, p := range []string{"constants", "servers"} {
+					if req.Has(p) {
+						parts = append(parts, p)
+					}
+				}
+				st, _ := s.refuse(403, &key, xuid, "not the owner of this session", f("parts", strings.Join(parts, ",")), f("owner", cur.Owner))
 				return st, nil, nil
 			}
 		} else {
@@ -1121,32 +1161,6 @@ func (s *Server) AnnounceRevoke(xuid int64) {
 	if xuid != 0 {
 		s.Hub.Control(fmt.Sprintf("revoke %x", xuid))
 	}
-}
-
-// QuarantineTools flags the authenticated sender and waits for the hub before matchmaking can run; "" when the hub does not answer.
-func (s *Server) QuarantineTools(xuid int64, tools []string) string {
-	set := map[string]bool{}
-	for _, t := range tools {
-		set[t] = true
-	}
-	var list []string
-	for t := range set {
-		list = append(list, t)
-	}
-	sort.Strings(list)
-	if xuid == 0 || len(list) == 0 {
-		return ""
-	}
-	for _, t := range list {
-		if t != "redline" && t != "nitrosystem" {
-			return ""
-		}
-	}
-	reply := s.Hub.Tools(fmt.Sprintf("tools %x %s", xuid, strings.Join(list, ",")))
-	if reply != "ok" && reply != "rejoin" {
-		return ""
-	}
-	return reply
 }
 
 // DropPlayer takes a player out of every session and ticket (ban / kick).
@@ -1977,15 +1991,21 @@ func (s *Server) HubLobbies() pyjson.Obj { return s.Hub.Query("lobbies") }
 // HubFlags is the cheater pool ("flagged" list of xuid, reason, until), or nil when the hub cannot be reached.
 func (s *Server) HubFlags() pyjson.Obj { return s.Hub.Query("flags") }
 
-// HubUnflag takes a player out of the cheater pool.
-func (s *Server) HubUnflag(xuid int64) { s.Hub.Control(fmt.Sprintf("unflag %x", uint64(xuid))) }
+// HubUnflag takes a player out of the cheater pool; -> the flags afterwards (nil when the hub does not answer).
+func (s *Server) HubUnflag(xuid int64) pyjson.Obj {
+	return s.Hub.ControlThenQuery(fmt.Sprintf("unflag %x", uint64(xuid)), "flags")
+}
 
 // HubTrusted is the trusted players ("trusted" list of xuid, since), or nil when the hub cannot be reached.
 func (s *Server) HubTrusted() pyjson.Obj { return s.Hub.Query("trusted") }
 
 // HubTrust adds a player to the trusted list (never kicked by the speed and flight checks, never pooled); HubUntrust takes them off it.
-func (s *Server) HubTrust(xuid int64)   { s.Hub.Control(fmt.Sprintf("trust %x", uint64(xuid))) }
-func (s *Server) HubUntrust(xuid int64) { s.Hub.Control(fmt.Sprintf("untrust %x", uint64(xuid))) }
+func (s *Server) HubTrust(xuid int64) pyjson.Obj {
+	return s.Hub.ControlThenQuery(fmt.Sprintf("trust %x", uint64(xuid)), "trusted")
+}
+func (s *Server) HubUntrust(xuid int64) pyjson.Obj {
+	return s.Hub.ControlThenQuery(fmt.Sprintf("untrust %x", uint64(xuid)), "trusted")
+}
 
 // HubPositions is HubLobbies plus where each car is in those lobbies, or nil when the hub cannot be reached.
 func (s *Server) HubPositions() pyjson.Obj { return s.Hub.Query("positions") }
@@ -2080,6 +2100,11 @@ func (h *UDPHub) Populations() (map[string][]string, bool) {
 // Query asks for a JSON summary.
 func (h *UDPHub) Query(command string) pyjson.Obj {
 	data, err := h.ask(command, 300*time.Millisecond, 65535)
+	return h.queryReply(command, data, err)
+}
+
+// queryReply reads the answer to a query (nil when it is missing or has no 'lobbies' list).
+func (h *UDPHub) queryReply(command string, data []byte, err error) pyjson.Obj {
 	if err != nil {
 		h.every("query/"+command, fmt.Sprintf("%s query got no usable answer within 0.3 s: %v", pyRepr(command), err))
 		return nil
@@ -2100,16 +2125,23 @@ func (h *UDPHub) Query(command string) pyjson.Obj {
 	return o
 }
 
-// Tools sends a tools report and waits up to 1 s for the reply.
-func (h *UDPHub) Tools(text string) string {
-	data, err := h.ask(text, time.Second, 64)
-	if err != nil {
-		h.every("tools-send", fmt.Sprintf("tools report (%s) got no answer from the game server in 1 s, the LSP answers 503: %v", pyRepr(text), err))
-		return ""
+// ControlThenQuery sends control and then command from one socket and reads the query's answer. The game server reads its control port in
+// order, so the answer is made after the control message was handled (no wait between the two).
+func (h *UDPHub) ControlThenQuery(control, command string) pyjson.Obj {
+	c, err := net.Dial("udp", controlTarget())
+	if err == nil {
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(300 * time.Millisecond))
+		if _, err = c.Write([]byte(control)); err == nil {
+			_, err = c.Write([]byte(command))
+		}
 	}
-	reply := string(data)
-	if reply != "ok" && reply != "rejoin" {
-		h.every("tools-reply", fmt.Sprintf("tools report: unexpected reply %s, expected 'ok' or 'rejoin'", pyRepr(trunc(reply, 20))))
+	var data []byte
+	if err == nil {
+		buf := make([]byte, 65535)
+		var n int
+		n, err = c.Read(buf)
+		data = buf[:n]
 	}
-	return reply
+	return h.queryReply(command, data, err)
 }

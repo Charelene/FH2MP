@@ -14,6 +14,8 @@ import (
 // NitroSystem's NOS switched off unless the server's last reply allows it, so a server without this channel leaves NOS off everywhere online.
 // v2 (2026-11-21) adds whether PoliceLightbars (suderek22/FH2_Lightbars 0.2.2) is loaded and its bar flashes; a shim sends v2 and goes back to
 // v1 when a server answers no v2 request, and a v2 reply goes only to a v2 request (a v1 shim refuses a record whose byte 3 is not 0).
+// v3 (2026-11-25) adds each player's licence plate (LicencePlates 1.0.0 by Philipp55112): its text and whether it is taken off, which the other
+// players' games draw on that player's car; a shim sends v3 and steps back to v2, then v1, for an older server.
 const (
 	modsMagic       = "FH2MPMD1"
 	modsUG          = 28
@@ -42,6 +44,20 @@ const (
 	modsAddonLightsOn      = 0x02
 	modsAddonAll           = 0x03
 
+	// v3 (type 5 request, type 6 reply; 2026-11-25): v2 plus the player's licence plate (LicencePlates 1.0.0 by Philipp55112), modsPlate bytes
+	// after the underglow state of a request and of each record. +0 flags (modsPlateLoaded: the mod's plugin is loaded; modsPlateRemoved: the
+	// player took the plate off), +1..+8 the plate's eight fields (0 space, 1..26 A-Z, 27..36 0-9, 37..39 the stickers blue, turquoise, gold),
+	// +9 reserved 0, +10 the car model the player drives (Data_Car.Id, u16 LE, 0 not known: other games tell its car by it while it loads).
+	// A plate without the mod is all zero. A v3 reply goes only to a v3 request.
+	modsReqV3, modsReplyV3 = 5, 6
+	modsPlate              = 12
+	modsPlateLoaded        = 0x01
+	modsPlateRemoved       = 0x02
+	modsPlateFields        = 8
+	modsPlateSymbols       = 40
+	modsRequestV3          = modsRequest + modsPlate
+	modsRecordV3           = modsRecord + modsPlate
+
 	modsUGLights    = 64
 	modsUGEffects   = 61
 	modsUGWidthMax  = 3000
@@ -54,11 +70,57 @@ type ModState struct {
 	Seq    uint64
 	At     float64
 	Car    int
-	Nos    byte         // as reported, but the burning bit only where NOS is allowed
-	UG     [modsUG]byte // the underglow state as reported (validated)
-	NosAt  float64      // the last report of an allowed NOS burn (0: none in this ticket epoch)
-	Addons byte         // add-on flags (v2 requests; 0 for v1)
-	V2     bool         // the request was v2: its reply is v2
+	Nos    byte            // as reported, but the burning bit only where NOS is allowed
+	UG     [modsUG]byte    // the underglow state as reported (validated)
+	NosAt  float64         // the last report of an allowed NOS burn (0: none in this ticket epoch)
+	Addons byte            // add-on flags (v2 requests; 0 for v1)
+	V2     bool            // the request was v2 or v3: its reply has add-on flags
+	Plate  [modsPlate]byte // the licence plate (v3 requests; all zero otherwise)
+	V3     bool            // the request was v3: its reply is v3
+}
+
+// modsPlateValid checks a licence plate state against the rules of mods_wire.h.
+func modsPlateValid(p []byte) bool {
+	if len(p) != modsPlate || p[0]&^(modsPlateLoaded|modsPlateRemoved) != 0 || p[9] != 0 {
+		return false
+	}
+	if p[0]&modsPlateLoaded == 0 {
+		return bytes.Equal(p, make([]byte, modsPlate))
+	}
+	for _, f := range p[1 : 1+modsPlateFields] {
+		if f >= modsPlateSymbols {
+			return false
+		}
+	}
+	return true
+}
+
+// modsPlateText is a plate as LicencePlates writes it in its ini: "HORIZON{0}" (A-Z, 0-9, space; {0}..{2} the stickers).
+func modsPlateText(p []byte) string {
+	var b []byte
+	for _, f := range p[1 : 1+modsPlateFields] {
+		switch {
+		case f == 0:
+			b = append(b, ' ')
+		case f <= 26:
+			b = append(b, 'A'+f-1)
+		case f <= 36:
+			b = append(b, '0'+f-27)
+		default:
+			b = append(b, '{', '0'+f-37, '}')
+		}
+	}
+	return string(b)
+}
+
+func modsDescribePlate(p []byte) string {
+	switch {
+	case p[0]&modsPlateLoaded == 0:
+		return ""
+	case p[0]&modsPlateRemoved != 0:
+		return fmt.Sprintf(", licence plate removed (%q)", modsPlateText(p))
+	}
+	return fmt.Sprintf(", licence plate %q", modsPlateText(p))
 }
 
 // NosAllowed says whether NitroSystem's NOS may burn for p: a Free Roam world (not a Road Trip, not a Car Meet) and not taking part in its event.
@@ -97,11 +159,18 @@ func modsParse(data []byte) bool {
 		if addons != 0 {
 			return false
 		}
-	case modsReqV2:
+	case modsReqV2, modsReqV3:
 		if addons&^modsAddonAll != 0 || (addons&modsAddonLightsOn != 0 && addons&modsAddonLightbars == 0) {
 			return false
 		}
 	default:
+		return false
+	}
+	if data[19] == modsReqV3 {
+		if len(data) != modsRequestV3 || !modsPlateValid(data[modsBase:modsBase+modsPlate]) {
+			return false
+		}
+	} else if len(data) != modsRequest {
 		return false
 	}
 	return int(binary.LittleEndian.Uint16(data[9:11])) == len(data) && data[52] <= 127 && data[53] <= modsNosAll && modsUGValid(data[modsHead:modsBase])
@@ -128,19 +197,27 @@ func (h *Hub) modsStateLive(other *Peer, now float64) bool {
 	return bytes.Equal(h.TicketEpochs[other.Addr], st.Epoch)
 }
 
-// modsRecordOf is other's record in a reply: the burning bit only while NOS is allowed for it now; its add-on flags only in a v2 reply.
-func modsRecordOf(world *World, other *Peer, v2 bool) []byte {
+// modsRecordOf is other's record in a reply: the burning bit only while NOS is allowed for it now; its add-on flags only in a v2 or v3
+// reply, its licence plate only in a v3 reply.
+func modsRecordOf(world *World, other *Peer, v2, v3 bool) []byte {
 	st := other.Mods
 	nos := st.Nos
 	if !world.NosAllowed(other) {
 		nos &^= modsNosBurning
 	}
-	rec := make([]byte, modsRecord)
+	size := modsRecord
+	if v3 {
+		size = modsRecordV3
+	}
+	rec := make([]byte, size)
 	rec[0], rec[1], rec[2] = byte(other.Owner), byte(st.Car), nos
-	if v2 {
+	if v2 || v3 {
 		rec[3] = st.Addons
 	}
 	copy(rec[4:], st.UG[:])
+	if v3 {
+		copy(rec[modsRecord:], st.Plate[:])
+	}
 	return rec
 }
 
@@ -176,7 +253,7 @@ func modsDescribe(nos byte, ug []byte) string {
 
 // modsHandle consumes a mod state request: stores the player's state and answers with the others' of its world.
 func (h *Hub) modsHandle(data []byte, addr Addr, only *World) {
-	if len(data) != modsRequest || !bytes.Equal(data[:9], sideHeader[:9]) || string(data[11:19]) != modsMagic || envStr("FH2MP_NO_MODS", "") != "" {
+	if (len(data) != modsRequest && len(data) != modsRequestV3) || !bytes.Equal(data[:9], sideHeader[:9]) || string(data[11:19]) != modsMagic || envStr("FH2MP_NO_MODS", "") != "" {
 		return
 	}
 	if !modsParse(data) {
@@ -185,8 +262,12 @@ func (h *Hub) modsHandle(data []byte, addr Addr, only *World) {
 			if skipped > 0 {
 				extra = fmt.Sprintf(" (+%d more since the last line)", skipped)
 			}
-			modsLog.Warn(fmt.Sprintf("request with the mod state magic is malformed and ignored: length field %d of %d bytes, type %d (expected 1, or 3 for v2), car %d (max 127), NOS flags %#x (max %#x), add-on byte %#x (0 in v1; v2: %#x at most, lights on only with the bar), underglow % x%s",
-				binary.LittleEndian.Uint16(data[9:11]), len(data), data[19], data[52], data[53], modsNosAll, data[54], modsAddonAll, data[modsHead:modsBase], extra))
+			plate := ""
+			if len(data) == modsRequestV3 {
+				plate = fmt.Sprintf(", licence plate % x", data[modsBase:modsBase+modsPlate])
+			}
+			modsLog.Warn(fmt.Sprintf("request with the mod state magic is malformed and ignored: length field %d of %d bytes, type %d (expected 1, 3 for v2, 5 for v3 with %d more bytes), car %d (max 127), NOS flags %#x (max %#x), add-on byte %#x (0 in v1; v2/v3: %#x at most, lights on only with the bar), underglow % x%s%s",
+				binary.LittleEndian.Uint16(data[9:11]), len(data), data[19], modsPlate, data[52], data[53], modsNosAll, data[54], modsAddonAll, data[modsHead:modsBase], plate, extra))
 		}
 		return
 	}
@@ -224,8 +305,11 @@ func (h *Hub) modsHandle(data []byte, addr Addr, only *World) {
 		carID = *peer.CarID
 	}
 	allowed := world.NosAllowed(peer)
-	st := &ModState{Epoch: epoch, Seq: seq, At: now, Car: carID, Nos: data[53], Addons: data[54], V2: data[19] == modsReqV2}
+	st := &ModState{Epoch: epoch, Seq: seq, At: now, Car: carID, Nos: data[53], Addons: data[54], V2: data[19] == modsReqV2, V3: data[19] == modsReqV3}
 	copy(st.UG[:], data[modsHead:modsBase])
+	if st.V3 {
+		copy(st.Plate[:], data[modsBase:modsBase+modsPlate])
+	}
 	if same {
 		st.NosAt = old.NosAt
 	}
@@ -249,10 +333,12 @@ func (h *Hub) modsHandle(data []byte, addr Addr, only *World) {
 		}
 	}
 	peer.Mods = st
-	if old == nil || old.Car != carID || old.Nos&^modsNosBurning != st.Nos&^modsNosBurning || old.UG != st.UG || old.Addons != st.Addons {
+	if old == nil || old.Car != carID || old.Nos&^modsNosBurning != st.Nos&^modsNosBurning || old.UG != st.UG || old.Addons != st.Addons || old.Plate != st.Plate {
 		peer.ModsChanges++
-		if now-peer.ModsLoggedAt >= modsLogEvery || peer.ModsLoggedAt == 0 {
-			world.Logf("mods: owner %d car %d %s%s (%d change(s) in the last minute)", peer.Owner, carID, modsDescribe(st.Nos, st.UG[:]), modsDescribeAddons(st.Addons), peer.ModsChanges)
+		// a new plate is said at once (it is rare, and the others' games draw it from this state); the rest at most once a minute
+		if now-peer.ModsLoggedAt >= modsLogEvery || peer.ModsLoggedAt == 0 || (old != nil && old.Plate != st.Plate) {
+			world.Logf("mods: owner %d car %d %s%s%s (%d change(s) in the last minute)", peer.Owner, carID, modsDescribe(st.Nos, st.UG[:]), modsDescribeAddons(st.Addons),
+				modsDescribePlate(st.Plate[:]), peer.ModsChanges)
 			peer.ModsLoggedAt, peer.ModsChanges = now, 0
 		}
 	}
@@ -274,7 +360,7 @@ func (h *Hub) modsHandle(data []byte, addr Addr, only *World) {
 		if !h.modsStateLive(other, now) {
 			continue
 		}
-		records = append(records, modsRecordOf(world, other, st.V2)...)
+		records = append(records, modsRecordOf(world, other, st.V2, st.V3)...)
 		n++
 		if n == modsMaxRecs {
 			break
@@ -282,7 +368,10 @@ func (h *Hub) modsHandle(data []byte, addr Addr, only *World) {
 	}
 	reply := append([]byte(nil), data[:modsHead]...)
 	reply[19], reply[53], reply[54] = modsReplyV1, 0, byte(n)
-	if st.V2 {
+	switch {
+	case st.V3:
+		reply[19] = modsReplyV3
+	case st.V2:
 		reply[19] = modsReplyV2
 	}
 	if allowed {

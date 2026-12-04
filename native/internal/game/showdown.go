@@ -67,7 +67,7 @@ func (w *World) showdownOpen() bool {
 func (w *World) showdownMembers() []*Peer {
 	s := &w.Wager
 	var out []*Peer
-	here := func(q *Peer) bool { return q.Connected && q.Entered && q.LobbyType == LobbyTypeCarMeet }
+	here := func(q *Peer) bool { return q.Connected && q.Entered && isCarMeetType(q.LobbyType) }
 	if s.Starter != nil && s.Members.Has(s.Starter) && here(s.Starter) {
 		out = append(out, s.Starter)
 	}

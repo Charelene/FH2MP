@@ -208,7 +208,7 @@ type reader struct {
 }
 
 func (r *reader) take(n int) ([]byte, error) {
-	if n < 0 || r.p+n > len(r.d) {
+	if n < 0 || n > len(r.d)-r.p {
 		return nil, ErrShortRead
 	}
 	b := r.d[r.p : r.p+n]
@@ -307,13 +307,28 @@ func (s *Schema) readValue(r *reader, f *Field) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		n := int(binary.BigEndian.Uint32(b))
+		n := uint64(binary.BigEndian.Uint32(b))
 		el := s.fields[f.Elem]
+		if el == nil {
+			return nil, fmt.Errorf("missing element schema for %s", f.Name)
+		}
+		if el.Size > 0 && f.Size > 0 {
+			if maxN := uint64(f.Size / el.Size); n > maxN {
+				return nil, fmt.Errorf("array %s length %d exceeds max %d", f.Name, n, maxN)
+			}
+		}
+		if n > uint64(len(r.d)-r.p) {
+			return nil, ErrShortRead
+		}
 		var out []any
-		for i := 0; i < n; i++ {
+		for i := uint64(0); i < n; i++ {
+			before := r.p
 			v, err := s.readValue(r, el)
 			if err != nil {
 				return nil, err
+			}
+			if r.p <= before {
+				return nil, fmt.Errorf("array %s element made no progress", f.Name)
 			}
 			out = append(out, v)
 		}

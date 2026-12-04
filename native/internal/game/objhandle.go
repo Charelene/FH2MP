@@ -97,6 +97,9 @@ func (w *World) handleObject(peer *Peer, r rd, br *bits.Reader, mtype int, data 
 		}
 		if (w.standinApplied && w.HasCustomCars(peer)) || w.addonApplied {
 			real = &relayVariant{rs, rp}
+			if w.addonApplied && w.addonReal != nil {
+				real = w.addonReal
+			}
 		}
 		payload = w.NotePlayerChoices(peer, rs, rp, size, payload)
 		w.RetryRefusedReady(peer)
@@ -140,6 +143,15 @@ func (w *World) handleObject(peer *Peer, r rd, br *bits.Reader, mtype int, data 
 			return handleContinue
 		}
 	} else if isRelayRouter(router) && a == 0 && b == 0 && !suppress && peer.KickReason == nil {
+		// Relay header bits: 7 (mtype) + 4 (router) + 2 (flags) + idBits + 8 (owner) + typeBits (if create) + 8 (seq) + 14 (size) + size.
+		relayBits := 7 + 4 + 2 + idBits + 8 + 8 + 14 + size
+		if mtype == netv2.MsgObjectCreate {
+			relayBits += typeBits
+		}
+		if netv2.HeaderBits/8+(relayBits+7)/8 > GameMaxDatagramBytes {
+			w.Malformed(peer, fmt.Sprintf("oversize object router=%d id=%d bits=%d", router, oid, size))
+			return handleBreak
+		}
 		w.rememberAndRelay(peer, mtype, router, oid, tid, seq, size, payload, real)
 	}
 	if router == 3 && mtype == netv2.MsgObjectUpdate && size != 0 {
@@ -176,32 +188,29 @@ func (w *World) roadTripPlayerUpdate(peer *Peer, addr Addr, seq, size int, paylo
 		val  uint64
 	}
 	var seen []sv
-	func() {
-		defer func() { _ = recover() }()
-		for pr.Pos+3 <= size {
-			vid, err := pr.Bits(3)
-			if err != nil {
-				return
-			}
-			if vid == 0 {
-				v, err := pr.Bits(4)
-				if err != nil {
-					return
-				}
-				seen = append(seen, sv{"State", v})
-			} else {
-				name := "XPOnDestinationJoin"
-				if vid == 1 {
-					name = "CompletedEventCount"
-				}
-				v, err := pr.Bits(32)
-				if err != nil {
-					return
-				}
-				seen = append(seen, sv{name, v})
-			}
+	for pr.Pos+3 <= size {
+		vid, err := pr.Bits(3)
+		if err != nil {
+			break
 		}
-	}()
+		if vid == 0 {
+			v, err := pr.Bits(4)
+			if err != nil {
+				break
+			}
+			seen = append(seen, sv{"State", v})
+		} else {
+			name := "XPOnDestinationJoin"
+			if vid == 1 {
+				name = "CompletedEventCount"
+			}
+			v, err := pr.Bits(32)
+			if err != nil {
+				break
+			}
+			seen = append(seen, sv{name, v})
+		}
+	}
 	rows := make([]string, len(seen))
 	for i, s := range seen {
 		rows[i] = fmt.Sprintf("('%s', %d)", s.name, s.val)
@@ -240,6 +249,12 @@ func (w *World) handleGameOptions(peer *Peer, addr Addr, mtype, router, oid, seq
 		writer = w.PendingRace.Leader
 	} else {
 		writer = w.GameOptionsOwner
+	}
+	if !w.Roadtrip && w.LastMan && w.Event != nil && !w.Event.Over {
+		// The options of a running Last Man Standing event are the server's (end condition 3). The leader's game writes its own laps end condition
+		// back at every correction, and answering each write with a correction is a loop (6,700 writes in 2 minutes on dev, 2026-11-24).
+		w.LogEvery([2]any{"lastman-gopts", addr}, 30.0, fmt.Sprintf("%d GameOptions write ignored (%d bits, owner %d): the options of a Last Man Standing event are fixed", addr.Port, size, peer.Owner), diag.Info)
+		return true
 	}
 	if writer != nil && writer != peer {
 		if !w.Roadtrip {
@@ -308,6 +323,9 @@ func (w *World) handleGameOptions(peer *Peer, addr Addr, mtype, router, oid, seq
 			if e != nil {
 				return e
 			}
+			if size, payload, e = w.modeOptions(size, payload); e != nil {
+				return e
+			}
 			incoming, e := gameopts.Fields(rawSize, rawPayload)
 			if e != nil {
 				return e
@@ -324,7 +342,7 @@ func (w *World) handleGameOptions(peer *Peer, addr Addr, mtype, router, oid, seq
 				}
 				in, inOk := incoming[vid]
 				_, prevOk := previous[vid]
-				if (inOk && !(in.Width == c.Width && in.Value.Equal(c.Value))) || ((vid == 418 || vid == 419) && !inOk && !prevOk) {
+				if (inOk && !(in.Width == c.Width && in.Value.Equal(c.Value))) || ((vid == 418 || vid == 419) && !inOk && !prevOk) || (vid == 418 && w.LastMan) {
 					changed[vid] = c
 				}
 			}

@@ -15,7 +15,7 @@ $CC -O2 -Wall -Wextra -Wno-unused-function -Wno-cast-function-type -I . tests/te
 $RUN "$work/test.exe"
 $RUN "$work/test.exe" --vector > "$work/vector"
 # the request the C code builds is the one the server accepts, and the server's four answers (hold / release, with and without a deadline) are what
-# the C code accepts: frozen server vectors (tests/vectors/make_vectors.py, server/carsel.py 2026-11-07; the Go server keeps the format in native/internal/game/carsel.go)
+# the C code accepts: frozen server vectors (tests/VECTORS.md: made from the old Python server's carsel module on 2026-11-07; the Go server keeps the format in native/internal/game/carsel.go)
 [ "$(tr -d '\r\n' < "$work/vector")" = "$(tr -d '\r\n' < tests/vectors/carsel_request.hex)" ] || { echo 'C request differs from the server wire format (tests/vectors/carsel_request.hex)'; exit 1; }
 for answer in "1 5000" "0 none" "1 none" "0 0"; do
 set -- $answer

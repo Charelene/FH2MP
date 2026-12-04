@@ -11,6 +11,7 @@ package main
 
 import (
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"strings"
@@ -62,8 +63,8 @@ func newDemo(realm string) *demo {
 
 func (d *demo) Challenge(ip string) ([]byte, float64, error) {
 	b := make([]byte, 41)
-	for i := range b {
-		b[i] = byte(time.Now().UnixNano() >> (i % 8))
+	if _, err := rand.Read(b); err != nil {
+		return nil, 0, err
 	}
 	d.mu.Lock()
 	d.chals[string(b)] = true

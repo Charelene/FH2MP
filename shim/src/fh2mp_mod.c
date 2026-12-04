@@ -17,7 +17,8 @@
  * Argument sources, in order: env FH2MP_ARGS (space separated), then fh2mp-args.txt in the Azimuth folder's
  * data\bin (one argument per line, '#' starts a comment). Logs and probe files live there too.
  *
- * Only KERNEL32 is used (no CRT).
+ * Imports: KERNEL32, USER32 (wsprintfA / wsprintfW) and, from the C runtime, the memcpy / memset / memcmp and math functions (sin, cos, pow,
+ * sqrtf ...) the compiler calls. No CRT start-up code runs: DllMain is the entry point (build.sh: -nostartfiles).
  */
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -89,6 +90,8 @@ static DWORD g_init_tick;     /* GetTickCount() when fh2mod_init started */
 /* The launcher finds out which shim is installed by reading this marker out of the DLL (it cannot run it). */
 const char fh2mp_shim_marker[] __attribute__((used)) = "FH2MP-SHIM-VERSION:" FH2MP_SHIM_VERSION ":END";
 #include "slot_put.inc"
+#include "mem_readable.inc" /* mem_readable, read_game_memory (before game_image.inc: the probes below use them) */
+#include "winsock_owner_rule.inc"
 
 /*
  * Code changes go through the FH2 Mod Platform. It refuses a change that overlaps another mod's hook or game code someone already
@@ -100,22 +103,34 @@ static FH2Mod *g_mod;
 
 /* The platform prints one line per change it makes, with the name we give it ("* FH2MP: patch game+0x80C10F (name)") and keeps the pointer.
  * Our descriptive names are for the failure lines below; the platform gets only the part before the colon, as a stable interned string. */
+/* No fixed number of tags (a 64-entry table was already short: 69 tags, and the rest silently became "fh2mp"), and a lock: the init threads
+ * (fh2mod_init, late_init, option_monitor) make changes at the same time. */
 static const char *plat_tag(const char *name)
 {
-    static char tags[64][24];
-    static int used;
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static struct plat_tag_node {
+        struct plat_tag_node *next;
+        char tag[24];
+    } *tags;
+    struct plat_tag_node *t;
     char tag[24];
-    int n = 0, i;
+    int n = 0;
+
     while (name[n] && name[n] != ':' && n < 23) {
         tag[n] = name[n];
         n++;
     }
     tag[n] = 0;
-    for (i = 0; i < used; ++i)
-        if (!lstrcmpA(tags[i], tag)) return tags[i];
-    if (used == 64) return "fh2mp";
-    lstrcpyA(tags[used], tag);
-    return tags[used++];
+    AcquireSRWLockExclusive(&lock);
+    for (t = tags; t && lstrcmpA(t->tag, tag); t = t->next) {
+    }
+    if (!t && (t = (struct plat_tag_node *)HeapAlloc(GetProcessHeap(), 0, sizeof *t)) != NULL) { /* kept for the process: the platform holds the pointer */
+        lstrcpyA(t->tag, tag);
+        t->next = tags;
+        tags = t;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return t ? t->tag : "fh2mp";
 }
 
 /* One line per change the platform did not make: which change, where, and at which step (the platform's own reason is in fh2-mods\platform.log). */
@@ -166,9 +181,10 @@ static int plat_hook_call(const char *name, void *site, void *detour, void **ori
     return 1;
 }
 
-/* Commits one page of executable memory within +-2 GB of `anchor` (so a rip-relative operand reaches it), nearest free region first,
+/* Commits one read-write page within +-2 GB of `anchor` (so a rip-relative operand reaches it), nearest free region first,
  * upward and downward alternately. A fixed window after the module is not enough: on some Windows address-space layouts every 64 KB
- * slot there is taken (reported 2026-10-19). For the data our patches point game code at (a call slot, a longer path string). */
+ * slot there is taken (reported 2026-10-19). For the data our patches point game code at (a call slot, a longer path string, the identity slot):
+ * nothing runs from it, so it is not executable. */
 static unsigned char *alloc_near(unsigned char *anchor)
 {
     SYSTEM_INFO si;
@@ -196,7 +212,7 @@ static unsigned char *alloc_near(unsigned char *anchor)
                 ULONG_PTR base = (ULONG_PTR)mbi.BaseAddress, end = base + mbi.RegionSize;
                 ULONG_PTR cand = (base + 0xFFFFu) & ~(ULONG_PTR)0xFFFFu;
                 if (mbi.State == MEM_FREE && cand + 0x1000 <= end && cand + 0x1000 <= hi && cand >= lo &&
-                    (p = (unsigned char *)VirtualAlloc((void *)cand, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE))) {
+                    (p = (unsigned char *)VirtualAlloc((void *)cand, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE))) {
                     return p;
                 }
                 up = end > up ? end : up + 0x1000;
@@ -209,7 +225,7 @@ static unsigned char *alloc_near(unsigned char *anchor)
                 ULONG_PTR base = (ULONG_PTR)mbi.BaseAddress, end = base + mbi.RegionSize;
                 ULONG_PTR cand = (end - 0x1000) & ~(ULONG_PTR)0xFFFFu;
                 if (mbi.State == MEM_FREE && cand >= base && cand >= lo && cand + 0x1000 <= hi &&
-                    (p = (unsigned char *)VirtualAlloc((void *)cand, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE))) {
+                    (p = (unsigned char *)VirtualAlloc((void *)cand, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE))) {
                     return p;
                 }
                 down = base < down ? base : down - 0x1000;
@@ -481,7 +497,6 @@ static const ws2_slot g_ws2_slots[] = {
     {"getaddrinfo", 0}, {"freeaddrinfo", 0}, {"getnameinfo", 0}, {NULL, 8}, {NULL, 9}, {NULL, 14},
     {NULL, 15}, {NULL, 16},
 };
-static int g_ws2_patched;
 
 /*
  * Implicit bind. The game never calls bind(): its UDP socket (AF_INET6, IPV6_V6ONLY cleared by the game) gets a WSARecvFrom posted at
@@ -912,19 +927,20 @@ static int WINAPI fh_recvfrom(fh_sock s, char *buf, int len, int flags, void *fr
     return r;
 }
 
-/* which wrapper stands in for IAT slot i (g_ws2_slots order); the real function is remembered for the wrapper to call */
-static void *ws2_target(unsigned i, void *real)
+/* which wrapper stands in for IAT slot i (g_ws2_slots order), or `next` for a slot without one; with `set`, `next` (the real function, or
+ * another mod's hook the wrapper goes in front of) is remembered for the wrapper to call. Without `set` nothing changes: the scan repeats. */
+static void *ws2_target(unsigned i, void *next, int set)
 {
     switch (i) {
-    case 0: g_r_recvfrom = (fh_f_recvfrom)real; return (void *)fh_recvfrom;
-    case 2: g_r_sendto = (fh_f_sendto)real; return (void *)fh_sendto;
-    case 3: g_r_setsockopt = (fh_f_setsockopt)real; return (void *)fh_setsockopt;
-    case 5: g_r_startup = (fh_f_startup)real; return (void *)fh_startup;
-    case 10: g_r_wsarecvfrom = (fh_f_wsarecvfrom)real; return (void *)fh_wsarecvfrom;
-    case 12: g_r_wsasendto = (fh_f_wsasendto)real; return (void *)fh_wsasendto;
-    case 14: g_r_socketw = (fh_f_socketw)real; return (void *)fh_socketw;
-    case 15: g_r_getaddrinfo = (fh_f_getaddrinfo)real; return (void *)fh_getaddrinfo;
-    default: return real;
+    case 0: if (set) g_r_recvfrom = (fh_f_recvfrom)next; return (void *)fh_recvfrom;
+    case 2: if (set) g_r_sendto = (fh_f_sendto)next; return (void *)fh_sendto;
+    case 3: if (set) g_r_setsockopt = (fh_f_setsockopt)next; return (void *)fh_setsockopt;
+    case 5: if (set) g_r_startup = (fh_f_startup)next; return (void *)fh_startup;
+    case 10: if (set) g_r_wsarecvfrom = (fh_f_wsarecvfrom)next; return (void *)fh_wsarecvfrom;
+    case 12: if (set) g_r_wsasendto = (fh_f_wsasendto)next; return (void *)fh_wsasendto;
+    case 14: if (set) g_r_socketw = (fh_f_socketw)next; return (void *)fh_socketw;
+    case 15: if (set) g_r_getaddrinfo = (fh_f_getaddrinfo)next; return (void *)fh_getaddrinfo;
+    default: return next;
     }
 }
 #else
@@ -947,13 +963,13 @@ static int WINAPI fh_recvfrom(fh_sock s, char *buf, int len, int flags, void *fr
     return g_r_recvfrom(s, buf, len, flags, from, fromlen);
 }
 
-static void *ws2_target(unsigned i, void *real)
+static void *ws2_target(unsigned i, void *next, int set)
 {
     switch (i) {
-    case 0: g_r_recvfrom = (fh_f_recvfrom)real; return (void *)fh_recvfrom;
-    case 10: g_r_wsarecvfrom = (fh_f_wsarecvfrom)real; return (void *)fh_wsarecvfrom;
-    case 12: g_r_wsasendto = (fh_f_wsasendto)real; return (void *)fh_wsasendto;
-    default: return real;
+    case 0: if (set) g_r_recvfrom = (fh_f_recvfrom)next; return (void *)fh_recvfrom;
+    case 10: if (set) g_r_wsarecvfrom = (fh_f_wsarecvfrom)next; return (void *)fh_wsarecvfrom;
+    case 12: if (set) g_r_wsasendto = (fh_f_wsasendto)next; return (void *)fh_wsasendto;
+    default: return next;
     }
 }
 #endif
@@ -980,6 +996,23 @@ static void module_name_of(void *addr, char *out, int cap)
             out[j] = '\0';
         }
     }
+}
+
+static unsigned g_ws2_put_once;   /* slots that have had the shim's wrapper (one bit per g_ws2_slots index) */
+
+/* "winsock: slot <i> <name>: " at the start of a log line */
+static void ws2_log_slot(unsigned i)
+{
+    log_begin();
+    log_raw("winsock: slot ");
+    log_dec(i);
+    log_raw(g_ws2_slots[i].name ? " " : " ordinal ");
+    if (g_ws2_slots[i].name) {
+        log_raw(g_ws2_slots[i].name);
+    } else {
+        log_dec(g_ws2_slots[i].ordinal);
+    }
+    log_raw(": ");
 }
 
 static void patch_game_winsock(unsigned char *img)
@@ -1026,12 +1059,30 @@ static void patch_game_winsock(unsigned char *img)
             }
             continue;
         }
-#ifdef FH2MP_DEBUG_BUILD
-#endif
-        want = ws2_target(i, (void *)real);
+        void *wrapper = ws2_target(i, NULL, 0);   /* no change: the scan repeats while the wrapper is live */
+        void *next = (void *)real;
+        unsigned bit = i < 32 ? 1u << i : 0;
+        int action;
+
+        want = wrapper ? wrapper : (void *)real;
         module_name_of(*slot, oldmod, sizeof oldmod);
-        if (*slot == want) {
-            continue; /* already the real function (or its tracer) */
+        action = ws2_slot_action(wrapper != NULL, *slot == want, ws2_owner_is_ours(oldmod), (g_ws2_put_once & bit) != 0);
+        if (action == WS2_KEEP) {
+            static unsigned told; /* one line per slot; the scan repeats */
+            if (*slot != want && bit && !(told & bit)) {
+                told |= bit;
+                ws2_log_slot(i);
+                log_raw(oldmod);
+                log_raw(wrapper ? " hooks it over FH2MP's own: left as it is, it calls FH2MP's first\n"
+                                : " hooks it, another mod's hook: left as it is, online traffic goes through it\n");
+            }
+            continue;
+        }
+        if (action == WS2_CHAIN) {
+            next = *slot;   /* the other mod's hook, after the wrapper */
+        }
+        if (wrapper) {
+            ws2_target(i, next, 1);   /* before the slot points at the wrapper */
         }
         if (!slot_put(slot, want, &err)) {
             static volatile LONG refused;
@@ -1049,21 +1100,15 @@ static void patch_game_winsock(unsigned char *img)
             }
             continue;
         }
-        log_begin();
-        log_raw("winsock: slot ");
-        log_dec(i);
-        log_raw(g_ws2_slots[i].name ? " " : " ordinal ");
-        if (g_ws2_slots[i].name) {
-            log_raw(g_ws2_slots[i].name);
-        } else {
-            log_dec(g_ws2_slots[i].ordinal);
+        if (wrapper) {
+            g_ws2_put_once |= bit;
         }
-        log_raw(": ");
+        ws2_log_slot(i);
         log_raw(oldmod);
-        log_raw(" -> ws2_32\n");
+        log_raw(action == WS2_CHAIN ? " hooks it, another mod's hook: FH2MP's goes in front of it, then " : " -> ");
+        log_raw(action == WS2_CHAIN ? "that hook\n" : "ws2_32\n");
         changed++;
     }
-    g_ws2_patched = 1;
     if (changed) {
         log_begin();
         log_raw("winsock: import block checked, slots repointed=");
@@ -1112,14 +1157,13 @@ static int patch_traffic_module_offline(void)
     unsigned char *fn;
     unsigned char *tgt;
     unsigned char jmp[5];
-    int i, rel32;
+    int rel32;
 
     if (!img) {
         return 0;
     }
     fn = img + FH2_TRAFFIC_ONLINE_RVA;
     tgt = img + FH2_TRAFFIC_OFFLINE_RVA;
-    (void)i;
     if (!code_is("traffic", "SyncTrafficModule go-online", img, FH2_TRAFFIC_ONLINE_RVA, on_sig, sizeof on_sig) ||
         !code_is("traffic", "SyncTrafficModule go-offline", img, FH2_TRAFFIC_OFFLINE_RVA, off_sig, sizeof off_sig)) {
         return 0;
@@ -1147,13 +1191,11 @@ static int patch_matchmaking_allowed(void)
     static const unsigned char nop6[] = {0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00};
     unsigned char *img = find_fh2_image();
     unsigned char *at;
-    int i;
 
     if (!img) {
         return 0;
     }
     at = img + FH2_MM_ALLOWED_JE_RVA - 6;
-    (void)i;
     if (!code_is("mmallow", "IsMatchMakingAllowed", img, FH2_MM_ALLOWED_JE_RVA - 6, want, sizeof want)) {
         return 0;
     }
@@ -1249,15 +1291,16 @@ static unsigned char *g_secure_img;
 static void secure_resolve_stub(void *resolver)
 {
     void *mr = *(void **)(g_secure_img + FH2_MATCHREQUESTER_RVA);
-    unsigned char *args;
+    /* hr = 0 (+0), endpoints = NULL (+0xd8). OnSecureIPResolved only reads the args during the call and keeps no pointer to them (Ghidra,
+     * game+0x17aec90), so they live on this stack; they were a heap block that was never freed, one per match search. */
+    unsigned char args[0x100] = {0};
     (void)resolver;
-    if (!mr || !(args = (unsigned char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 0x100))) { /* hr = 0, endpoints = NULL */
+    if (!mr) {
         /* the resolved-address handler is never called, so this search stays on "Finding session" until the game gives up */
         static volatile LONG told;
         if (InterlockedIncrement(&told) <= 5) {
             log_begin();
-            log_raw(mr ? "secureip: could not allocate the resolver result, the match request gets no server address\n"
-                       : "secureip: the match requester does not exist yet (game+0x36e2960 is null), the match request gets no server address\n");
+            log_raw("secureip: the match requester does not exist yet (game+0x36e2960 is null), the match request gets no server address\n");
         }
         return;
     }
@@ -1269,12 +1312,10 @@ static int patch_secure_association(void)
     static const unsigned char want_fn[] = {0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x56, 0x48, 0x8D, 0xAC, 0x24, 0x50};
     static const unsigned char want_handler[] = {0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x56};
     unsigned char *img = find_fh2_image();
-    int i;
 
     if (!img) {
         return 0;
     }
-    (void)i;
     if (!code_is("secureip", "SecureIPResolver", img, FH2_SECURE_RESOLVE_RVA, want_fn, sizeof want_fn) ||
         !code_is("secureip", "the resolved-address handler", img, FH2_RESOLVED_HANDLER_RVA, want_handler, sizeof want_handler)) {
         return 0;
@@ -1288,8 +1329,8 @@ static int patch_secure_association(void)
  * invite names with FUN_1417b8c50 (MatchRequester::SetSession: stores the session at +0x118, state 8). The lobby type that
  * the connect request then carries (OpenConnection field a) is MatchRequester+0x160, which only CreatePrivateGame
  * (FUN_1417b6de0) and a match set; a joiner would still send the Car Meet type (3) and land in a Car Meet world. So set it
- * from the synced invite type the way the creator does (FUN_1407d00e0): Road Trip = 1, Free Roam = 2. Takes over the whole
- * function (it is small). Disable with env FH2MP_NO_INVITETYPE.
+ * from the synced invite type the way the creator does (FUN_1407d00e0): Road Trip = 1, Free Roam = 2, on Storm Island 4 and 5.
+ * Takes over the whole function (it is small). Disable with env FH2MP_NO_INVITETYPE.
  */
 #define FH2_SETSESSION_RVA 0x17b8c50u
 #define FH2_CARMEET_SYNCED_GLOBAL_RVA 0x34d5c68u
@@ -1308,10 +1349,19 @@ static void set_session_stub(void *mr, void **refp)
         if (obj) {
             unsigned char invite = ((unsigned char (*)(void *))(*(void ***)obj)[0xa0 / 8])(obj);
             if (invite == 1 || invite == 2) {
-                *(int *)((unsigned char *)mr + 0x160) = invite == 2 ? 1 : 2;
+                /* On Storm Island the creator's FUN_1407d00e0 picks 4 / 5 instead of 1 / 2. The joiner's request still holds the type of
+                 * the Car Meet it is in (3 on the mainland, 6 on the island), which says the side. */
+                int cur = *(int *)((unsigned char *)mr + 0x160);
+                int island = cur >= 4 && cur <= 6;
+                int type = invite == 2 ? (island ? 4 : 1) : (island ? 5 : 2);
+                *(int *)((unsigned char *)mr + 0x160) = type;
                 log_begin();
-                log_raw(invite == 2 ? "invitetype: joining a Road Trip invite, lobby type 1\n"
-                                    : "invitetype: joining a Free Roam invite, lobby type 2\n");
+                log_raw(invite == 2 ? "invitetype: joining a Road Trip invite" : "invitetype: joining a Free Roam invite");
+                log_raw(island ? " on Storm Island, lobby type " : ", lobby type ");
+                log_dec((unsigned long)type);
+                log_raw(" (the request held lobby type ");
+                log_dec((unsigned long)(unsigned)cur);
+                log_raw(")\n");
             }
         }
     }
@@ -1333,11 +1383,9 @@ static int patch_invite_type(void)
 {
     static const unsigned char want[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20};
     unsigned char *img = find_fh2_image();
-    int i;
     if (!img) {
         return 0;
     }
-    (void)i;
     if (!code_is("invitetype", "MatchRequester::SetSession", img, FH2_SETSESSION_RVA, want, sizeof want)) {
         return 0;
     }
@@ -1426,7 +1474,7 @@ static void car_probe_dump(const char *label, unsigned char *p, unsigned n)
 {
     unsigned i;
 
-    if (!p || IsBadReadPtr(p, n)) {
+    if (!mem_readable(p, n)) {
         return;
     }
     log_begin();
@@ -1450,14 +1498,14 @@ static void car_mgr_update_stub(void *mgr)
 
         g_car_probe_tick = now;
         car_probe_dump("manager+0x38", m + 0x38, 0x88);
-        node = (m && !IsBadReadPtr(m + 0x50, 8)) ? *(unsigned char ***)(m + 0x50) : NULL;       /* circular list: sentinel at +0x50 */
-        for (k = 0; node && node != (unsigned char **)(m + 0x50) && k < 4 && !IsBadReadPtr(node, 0x48); k++) {
+        node = (m && mem_readable(m + 0x50, 8)) ? *(unsigned char ***)(m + 0x50) : NULL;       /* circular list: sentinel at +0x50 */
+        for (k = 0; node && node != (unsigned char **)(m + 0x50) && k < 4 && mem_readable(node, 0x48); k++) {
             unsigned char *car = (unsigned char *)node[4];
             char label[16];
 
             label[0] = 'n'; label[1] = (char)('0' + k); label[2] = 0;
             car_probe_dump(label, (unsigned char *)node, 0x48);
-            if (car && !IsBadReadPtr(car, 0x1c0)) {
+            if (car && mem_readable(car, 0x1c0)) {
                 car_probe_dump("car+0x120", car + 0x120, 0x60);
                 car_probe_dump("car+0x160", car + 0x160, 0x10);
                 car_probe_dump("car+0x1b0", car + 0x1b0, 0x10);
@@ -1788,7 +1836,6 @@ static int patch_home_tile(void)
     static const unsigned char jmp = 0xEB;
     unsigned char *img = find_fh2_image();
     unsigned char *p;
-    int i;
 
     if (!img) {
         return 0;
@@ -1797,7 +1844,6 @@ static int patch_home_tile(void)
     if (p[7] == 0xEB && p[8] == 0x2C) {
         return 1;                 /* already patched */
     }
-    (void)i;
     if (!code_is("hometile", "the Home tile test (cmp [rbx+0x537],r13b / jnz)", img, 0xddb494u, want, sizeof want)) {
         return 0;
     }
@@ -1823,7 +1869,6 @@ static int patch_same_session(void)
     static const unsigned char jmp = 0xEB;
     unsigned char *img = find_fh2_image();
     unsigned char *p;
-    int i;
 
     if (!img) {
         return 0;
@@ -1832,7 +1877,6 @@ static int patch_same_session(void)
     if (p[2] == 0xEB && p[3] == 0x04) {
         return 1;                 /* already patched */
     }
-    (void)i;
     if (!code_is("samesession", "the session validation handler", img, 0x17b07beu, want, sizeof want)) {
         return 0;
     }
@@ -1906,11 +1950,9 @@ static int patch_null_torque_scale(void)
 {
     static const unsigned char want[10] = {0x4c, 0x89, 0x4c, 0x24, 0x20, 0x4c, 0x89, 0x44, 0x24, 0x18};
     unsigned char *img = find_fh2_image();
-    unsigned i;
     if (!img) {
         return 0;
     }
-    (void)i;
     if (!code_is("nulltorquescale", "the upgrade torque reader", img, 0x105e530u, want, sizeof want)) {
         return 0;
     }
@@ -1985,13 +2027,11 @@ static int patch_null_torque_curve(void)
     unsigned char *site, *stub;
     void *original = NULL;
     FH2Hook *h;
-    int i;
 
     if (!img) {
         return 0;
     }
     site = img + 0x10643b0u;
-    (void)i;
     if (!code_is("nulltorque", "the torque curve reader", img, 0x10643b0u, want, sizeof want)) {
         return 0;
     }
@@ -2007,6 +2047,7 @@ static int patch_null_torque_curve(void)
     h = g_api->hook_function(g_mod, plat_tag("nulltorque: torque curve reader"), site, stub, &original);
     if (!h) {
         plat_failed("nulltorque: torque curve reader", site, "refused (overlaps another hook, or the code is not hookable)");
+        VirtualFree(stub, 0, MEM_RELEASE); /* no hook points at it */
         return 0;
     }
     *(void **)(stub + 56) = original;
@@ -2087,7 +2128,6 @@ static int patch_placement_fallback(void)
     unsigned char call[8] = {0xff, 0x15, 0, 0, 0, 0, 0x90, 0x90};     /* call qword ptr [rip+disp32] ; the original call was 7 bytes + nop */
     long long disp;
     wchar_t env[8];
-    int i;
 
     if (!img) {
         return 0;
@@ -2099,7 +2139,6 @@ static int patch_placement_fallback(void)
         }
         return code_is("placement", "the CreatePlacementTexture2D call", img, 0x10c8971u, want, sizeof want);
     }
-    (void)i;
     g_place_force = GetEnvironmentVariableW(L"FH2MP_PLACEMENT_FORCE", env, 8) != 0;
     slot = alloc_near(site);
     if (!slot) {
@@ -2112,6 +2151,7 @@ static int patch_placement_fallback(void)
     *(void **)slot = (void *)placement_hook;
     disp = (long long)(slot - (site + 3 + 6));
     if (disp > 0x7fffffffll || disp < -0x80000000ll) {
+        VirtualFree(slot, 0, MEM_RELEASE);
         log_begin();
         log_raw("placement: not patched, the call slot is out of rel32 reach of game+0x10c8974\n");
         return 0;
@@ -2120,7 +2160,11 @@ static int patch_placement_fallback(void)
         int d32 = (int)disp;
         mem_copy(call + 2, &d32, 4);
     }
-    return plat_patch("placement: CreatePlacementTexture2D fallback", site + 3, want + 3, call, sizeof call);
+    if (!plat_patch("placement: CreatePlacementTexture2D fallback", site + 3, want + 3, call, sizeof call)) {
+        VirtualFree(slot, 0, MEM_RELEASE); /* as cinematics: nothing points at the slot */
+        return 0;
+    }
+    return 1;
 }
 
 /*
@@ -2238,7 +2282,6 @@ static int patch_rival_gate(void)
     static const unsigned char jmp = 0xEB;
     unsigned char *img = find_fh2_image();
     unsigned char *at;
-    int i;
 
     if (!img) {
         return 0;
@@ -2247,7 +2290,6 @@ static int patch_rival_gate(void)
     if (at[7] == 0xEB) {
         return 1;                 /* already patched */
     }
-    (void)i;
     if (!code_is("rivalgate", "the Rivals race gate (cmp byte [rax+0xf0],0 / jne)", img, 0x666f4bu, want, sizeof want)) {
         return 0;
     }
@@ -2270,13 +2312,11 @@ static int patch_online_meet(void)
     static const unsigned char nop2[] = {0x90, 0x90};
     unsigned char *img = find_fh2_image();
     unsigned char *at;
-    int i;
 
     if (!img) {
         return 0;
     }
     at = img + FH2_ONLINEMEET_TEST_RVA;
-    (void)i;
     if (bytes_first_diff(at, want, sizeof want) >= 0) {
         if (at[2] == 0x90 && at[3] == 0x90) {
             return 1;       /* already patched */
@@ -2326,6 +2366,8 @@ static int patch_online_meet(void)
 #include "camanim_guard.inc"
 #include "component_lookup_guard.inc"
 #include "travelxp_guard.inc"
+#include "entity_list_guard.inc"
+#include "oom_guard.inc"
 #include "carlist_room.inc"
 #include "net_watch.inc"
 #include "picker_pi.inc"
@@ -2566,7 +2608,6 @@ static int patch_xsapi_token(void)
     }
     f1 = img + XS_GETTOKEN_RVA;
     f2 = img + XS_GETTOKEN_ALL_RVA;
-    (void)i;
     if (bytes_first_diff(f1, sig_get, sizeof sig_get) >= 0) {
         log_code_mismatch("xstoken", "Microsoft.Xbox.Services.dll GetTokenAndSignature", XS_GETTOKEN_RVA, f1, sig_get, sizeof sig_get);
         return 2;
@@ -2681,13 +2722,11 @@ static int patch_sda_string(void)
     unsigned char *xs = find_xsapi_image();
     unsigned char *fn;
     void *mk = NULL;
-    unsigned i;
 
     if (!img || !xs) {
         return 0; /* both must be mapped (XSAPI supplies WindowsCreateString) */
     }
     fn = img + FH2_SDA_STR_RVA;
-    (void)i;
     if (bytes_first_diff(fn, sig, sizeof sig) >= 0) {
         log_code_mismatch("sdastr", "the secure device address string getter", FH2_SDA_STR_RVA, fn, sig, sizeof sig);
         return 2;
@@ -2755,13 +2794,11 @@ static int patch_sts_auth(void)
                                         0x48, 0x81, 0xEC, 0xB0, 0x02, 0x00, 0x00};
     unsigned char *img = find_fh2_image();
     unsigned char *fn;
-    int i;
 
     if (!img) {
         return 0;
     }
     fn = img + FH2_STS_GETAUTH_RVA;
-    (void)i;
     if (!code_is("sts", "StsAuthTokenManager::GetAuthToken", img, FH2_STS_GETAUTH_RVA, sig, sizeof sig)) {
         return 0;
     }
@@ -2777,7 +2814,7 @@ static int install_cmdline_hook(void)
 
     for (i = 0; i < sizeof g_hook_builds / sizeof g_hook_builds[0]; i++) {
         unsigned char *cand = exe + g_hook_builds[i].rva;
-        if (!IsBadReadPtr(cand, g_hook_builds[i].size)) {
+        if (mem_readable(cand, g_hook_builds[i].size)) {
             h[i] = fnv1a64(cand, g_hook_builds[i].size);
             if (h[i] == g_hook_builds[i].fnv1a64) {
                 target = cand;
@@ -2996,6 +3033,7 @@ static void log_slot(const char *label, const unsigned char *p)
 typedef void *(*build_req_fn)(void *out, void *ip, void *port, void *unused);
 typedef void (*begin_join_fn)(void *manager, void *req);
 
+#ifdef FH2MP_DEBUG_BUILD
 static void make_std_string(unsigned char *s, const char *text)
 {
     unsigned i = 0;
@@ -3009,7 +3047,6 @@ static void make_std_string(unsigned char *s, const char *text)
     *(unsigned long long *)(s + 0x18) = 15; /* capacity, SSO */
 }
 
-#ifdef FH2MP_DEBUG_BUILD
 /* Reads "host[:port]" from fh2mp-connect.txt once; renames it to .done after use. */
 static void maybe_run_connect_probe(unsigned char *img)
 {
@@ -3240,6 +3277,7 @@ static void udp_ticket_send(fh_sock s, const void *bufs, DWORD cnt, const void *
 #include "nos_flames.inc"
 #include "ug_remote.inc"
 #include "lightbars.inc"
+#include "plates.inc"
 #include "race_wait.inc"
 #include "results_wait.inc"
 #include "event_fix.inc"
@@ -3501,11 +3539,13 @@ static int ui_race_toast_layout(void)
     return ok;
 }
 
-/* The name tag over a car (UI.zip Scenes/Anthem/AR_OpponentLabel.xaml), one page the shim owns for two things: the developer badge
- * (src/dev_badge.inc: FH2MP's logo after a developer's gamertag; env FH2MP_NO_DEVBADGE leaves it out) and QuickChat's message box over the
- * sender's car (src/quickchat_box.inc; env FH2MP_NO_CHATBOX leaves it out). Only one mod can replace a game file, so QuickChat leaves the
- * page to FH2MP when FH2MP is there. */
+/* Developer badge (src/dev_badge.inc): the Encore logo after a developer's gamertag on the name tag over their car, in the player lists and on the
+ * leaderboards. Disable with env FH2MP_NO_DEVBADGE.
+ * The name tag over a car (UI.zip Scenes/Anthem/AR_OpponentLabel.xaml) is one page the shim owns for two things: the badge and QuickChat's
+ * message box over the sender's car (src/quickchat_box.inc; env FH2MP_NO_CHATBOX leaves it out). Only one mod can replace a game file, so
+ * QuickChat leaves the page to FH2MP when FH2MP is there. */
 #include "dev_badge.inc"
+#include "dev_badge_hud.inc"
 #include "quickchat_box.inc"
 
 static int ui_name_tag_page(void)
@@ -3536,6 +3576,33 @@ static int ui_name_tag_page(void)
         log_raw("\n");
     }
     return ok;
+}
+
+/* The badge in the lists; tag says whether the name tag page has it (ui_name_tag_page). */
+static void ui_dev_badge_lists(int tag)
+{
+    static const char *const boards[3][2] = {
+        {"Scenes/Anthem/A_RivalsLeaderboard.xaml", "UI/Scenes/Anthem/A_RivalsLeaderboard.xaml"},
+        {"Scenes/Anthem/A_SpeedTrapLeaderboard.xaml", "UI/Scenes/Anthem/A_SpeedTrapLeaderboard.xaml"},
+        {"Scenes/Anthem/A_GlobalXPLeaderboard.xaml", "UI/Scenes/Anthem/A_GlobalXPLeaderboard.xaml"},
+    };
+    int lists = stateflow_replace(L"\\media\\UI.zip", "Controls/PlayerListControl.xaml", "UI/Controls/PlayerListControl.xaml", DEV_BADGE_LIST_OLD,
+                                  sizeof DEV_BADGE_LIST_OLD - 1, DEV_BADGE_LIST_NEW, sizeof DEV_BADGE_LIST_NEW - 1, "devbadge");
+    unsigned i;
+    for (i = 0; i < 3; i++) {
+        lists += stateflow_replace(L"\\media\\UI.zip", boards[i][0], boards[i][1], DEV_BADGE_BOARD_OLD, sizeof DEV_BADGE_BOARD_OLD - 1, DEV_BADGE_BOARD_NEW,
+                                   sizeof DEV_BADGE_BOARD_NEW - 1, "devbadge");
+    }
+    lists += stateflow_replace(L"\\media\\UI.zip", "Controls/HUDMiniLeaderboardControl.xaml", "UI/Controls/HUDMiniLeaderboardControl.xaml", DEV_BADGE_HUD_OLD,
+                               sizeof DEV_BADGE_HUD_OLD - 1, DEV_BADGE_HUD_NEW, sizeof DEV_BADGE_HUD_NEW - 1, "devbadge");
+    if (tag || lists) {
+        log_begin();
+        log_raw("devbadge: FH2MP's developers have the Encore logo after their gamertag: on name tags ");
+        log_raw(tag ? "yes" : "no");
+        log_raw(", in ");
+        log_dec((unsigned long)lists);
+        log_raw(" of 5 pages of lists (the player list, the Rivals, speed trap and XP leaderboards, the HUD's player list)\n");
+    }
 }
 
 /*
@@ -3639,7 +3706,7 @@ static void gamedb_hash(char out[65])
 #define FH2_WORLD_ROOT_RVA 0x34aba60u
 static int rd_ok(const void *p, size_t n)
 {
-    return p && (ULONG_PTR)p > 0x10000 && !IsBadReadPtr(p, n);
+    return p && (ULONG_PTR)p > 0x10000 && mem_readable(p, n);
 }
 
 static void weather_sample(unsigned char *img)
@@ -3844,7 +3911,7 @@ static DWORD WINAPI option_monitor(LPVOID unused)
     int patched = 0;
     int patched_rt = 0;
     int tick;
-    unsigned char last[FH2_OPT_IP_SLOT_SIZE + 4];
+    unsigned char last[FH2_OPT_IP_SLOT_SIZE + 3];
     int first = 1;
     int weather_dump;
     WCHAR wd_env[4];
@@ -3989,7 +4056,7 @@ static DWORD WINAPI option_monitor(LPVOID unused)
                 }
             }
         }
-        unsigned char cur[FH2_OPT_IP_SLOT_SIZE + 4];
+        unsigned char cur[FH2_OPT_IP_SLOT_SIZE + 3];
         unsigned i;
         int changed = 0;
 
@@ -4255,7 +4322,7 @@ static void log_vtable_once(EXCEPTION_POINTERS *ep, const char *label)
     const unsigned long long *obj = (const unsigned long long *)(ULONG_PTR)ep->ContextRecord->Rcx;
     int i;
 
-    if (!IsBadReadPtr(obj, 8)) {
+    if (mem_readable(obj, 8)) {
         vt = *obj;
     }
     if (!vt || !g_trace_img || vt < (unsigned long long)(ULONG_PTR)g_trace_img ||
@@ -4302,10 +4369,10 @@ static void log_ptr_string(const char *label, unsigned long long v)
     char buf[48];
     int k = 0;
 
-    if (v < 0x10000 || IsBadReadPtr(p, 4)) {
+    if (v < 0x10000 || !mem_readable(p, 4)) {
         return;
     }
-    while (k < 40 && !IsBadReadPtr(p + k, 1) && p[k] >= 32 && p[k] < 127) {
+    while (k < 40 && mem_readable(p + k, 1) && p[k] >= 32 && p[k] < 127) {
         buf[k] = p[k];
         k++;
     }
@@ -4383,22 +4450,22 @@ static LONG CALLBACK trace_veh(EXCEPTION_POINTERS *ep)
                             const unsigned long long *vt = (const unsigned long long *)(ULONG_PTR)ep->ContextRecord->Rdx;
                             const unsigned char *obj = (const unsigned char *)(ULONG_PTR)ep->ContextRecord->Rcx;
                             log_raw(" vt[0]=");
-                            if (ep->ContextRecord->Rdx > 0x10000 && !IsBadReadPtr(vt, 8)) {
+                            if (ep->ContextRecord->Rdx > 0x10000 && mem_readable(vt, 8)) {
                                 log_hex(vt[0], 16);
                             }
                             log_raw(" vt[30]=");
-                            if (ep->ContextRecord->Rdx > 0x10000 && !IsBadReadPtr(vt + 30, 8)) {
+                            if (ep->ContextRecord->Rdx > 0x10000 && mem_readable(vt + 30, 8)) {
                                 log_hex(vt[30], 16);
                             }
                             log_raw(" obj[0..32]=");
-                            if (ep->ContextRecord->Rcx > 0x10000 && !IsBadReadPtr(obj, 32)) {
+                            if (ep->ContextRecord->Rcx > 0x10000 && mem_readable(obj, 32)) {
                                 for (q = 0; q < 32; q++) {
                                     log_hex(obj[q], 2);
                                 }
                             }
                             log_raw(" img=");
                             log_hex((unsigned long long)(ULONG_PTR)g_trace_img, 16);
-                        } else if (ep->ContextRecord->R9 > 0x10000 && !IsBadReadPtr(o, 32)) {
+                        } else if (ep->ContextRecord->R9 > 0x10000 && mem_readable(o, 32)) {
                             log_raw(" [r9]=");
                             for (q = 0; q < 32; q++) {
                                 log_hex(o[q], 2);
@@ -4410,8 +4477,8 @@ static LONG CALLBACK trace_veh(EXCEPTION_POINTERS *ep)
                         const char *msg = (const char *)(ULONG_PTR)ep->ContextRecord->R8;
                         char mb[200];
                         int q = 0;
-                        if (msg && !IsBadReadPtr(msg, 2)) {
-                            while (q < (int)sizeof mb - 1 && msg[q] && !IsBadReadPtr(msg + q, 1)) {
+                        if (msg && mem_readable(msg, 2)) {
+                            while (q < (int)sizeof mb - 1 && msg[q] && mem_readable(msg + q, 1)) {
                                 mb[q] = (msg[q] >= 32 && msg[q] < 127) ? msg[q] : '?';
                                 q++;
                             }
@@ -4430,11 +4497,11 @@ static LONG CALLBACK trace_veh(EXCEPTION_POINTERS *ep)
                         const char *msg = NULL;
                         char mb[200];
                         int q = 0;
-                        if (!IsBadReadPtr((void *)(ULONG_PTR)(ep->ContextRecord->Rsp + 0x28), 8)) {
+                        if (mem_readable((void *)(ULONG_PTR)(ep->ContextRecord->Rsp + 0x28), 8)) {
                             msg = *(const char **)(ULONG_PTR)(ep->ContextRecord->Rsp + 0x28);
                         }
-                        if (msg && !IsBadReadPtr(msg, 2)) {
-                            while (q < (int)sizeof mb - 1 && msg[q] && !IsBadReadPtr(msg + q, 1)) {
+                        if (msg && mem_readable(msg, 2)) {
+                            while (q < (int)sizeof mb - 1 && msg[q] && mem_readable(msg + q, 1)) {
                                 mb[q] = (msg[q] >= 32 && msg[q] < 127) ? msg[q] : '?';
                                 q++;
                             }
@@ -4452,8 +4519,8 @@ static LONG CALLBACK trace_veh(EXCEPTION_POINTERS *ep)
                         const char *fmt = (const char *)(ULONG_PTR)ep->ContextRecord->Rdx;
                         char buf[140];
                         int k = 0;
-                        if (!IsBadReadPtr(fmt, 8)) {
-                            while (k < (int)sizeof buf - 1 && fmt[k] && !IsBadReadPtr(fmt + k, 1)) {
+                        if (mem_readable(fmt, 8)) {
+                            while (k < (int)sizeof buf - 1 && fmt[k] && mem_readable(fmt + k, 1)) {
                                 buf[k] = (fmt[k] >= 32 && fmt[k] < 127) ? fmt[k] : '?';
                                 k++;
                             }
@@ -4475,7 +4542,7 @@ static LONG CALLBACK trace_veh(EXCEPTION_POINTERS *ep)
                         }
                     } else {
                         unsigned long long ret = 0;
-                        if (!IsBadReadPtr((void *)(ULONG_PTR)ep->ContextRecord->Rsp, 8)) {
+                        if (mem_readable((void *)(ULONG_PTR)ep->ContextRecord->Rsp, 8)) {
                             ret = *(unsigned long long *)(ULONG_PTR)ep->ContextRecord->Rsp;
                         }
                         log_begin();
@@ -4495,7 +4562,7 @@ static LONG CALLBACK trace_veh(EXCEPTION_POINTERS *ep)
                             const unsigned char *o =
                                 (const unsigned char *)(ULONG_PTR)(ep->ContextRecord->Rcx + 0xA0);
                             int q;
-                            if (!IsBadReadPtr(o, 16)) {
+                            if (mem_readable(o, 16)) {
                                 log_begin();
                                 log_raw("  mem[rcx+0xa0]=");
                                 for (q = 0; q < 16; q++) {
@@ -5471,25 +5538,29 @@ static probe_ring *g_probe;
 static unsigned long long probe_object_create(void *mgr, void *out, void *reader)
 {
     probe_ring *r = g_probe;
-    unsigned char *rd = (unsigned char *)reader, *buf, *data;
+    unsigned char *rd = (unsigned char *)reader, hdr[0x20], bh[0x18], *buf = NULL, *data = NULL;
 
-    if (r && rd && !IsBadReadPtr(rd, 0x20) && (buf = *(unsigned char **)(rd + 0x18)) != NULL && !IsBadReadPtr(buf, 0x18) &&
-        (data = *(unsigned char **)(buf + 0x10)) != NULL) {
+    /* copies, not IsBadReadPtr and a read: this runs for every object the game receives, and a buffer freed meanwhile must not fault here */
+    if (r && rd && read_game_memory(rd, hdr, sizeof hdr) && (mem_copy(&buf, hdr + 0x18, sizeof buf), buf) && read_game_memory(buf, bh, sizeof bh) &&
+        (mem_copy(&data, bh + 0x10, sizeof data), data)) {
         LONG n = InterlockedIncrement(&r->next) - 1;
         probe_entry *e = &r->e[(unsigned)n % PROBE_ENTRIES];
-        int bits = *(int *)(rd + 4);
-        unsigned idx = *(unsigned *)(rd + 8), room = bits > 0 && (unsigned)bits / 8 > idx ? (unsigned)bits / 8 - idx : 0;
-        unsigned take = room < PROBE_BYTES ? room : PROBE_BYTES;
+        int bits;
+        unsigned idx, room, take, pos;
 
+        mem_copy(&bits, hdr + 4, sizeof bits);
+        mem_copy(&idx, hdr + 8, sizeof idx);
+        mem_copy(&pos, hdr + 0xc, sizeof pos);
+        room = bits > 0 && (unsigned)bits / 8 > idx ? (unsigned)bits / 8 - idx : 0;
+        take = room < PROBE_BYTES ? room : PROBE_BYTES;
         e->nbytes = 0;                              /* a reader of the ring that sees a half-written entry sees nbytes 0 */
         e->tick = GetTickCount();
         e->seq = (unsigned)n;
         e->tid = GetCurrentThreadId();
         e->buf_bits = bits;
         e->byte_idx = idx;
-        e->bit_pos = *(unsigned *)(rd + 0xc);
-        if (take && !IsBadReadPtr(data + idx, take)) {
-            mem_copy(e->data, data + idx, take);
+        e->bit_pos = pos;
+        if (take && read_game_memory(data + idx, e->data, take)) {
             e->nbytes = take;
         }
     }
@@ -5729,6 +5800,12 @@ static DWORD WINAPI late_init(LPVOID unused)
     log_raw(find_fh2_image() ? "late: game image mapped and executable " : "late: game image not found or not FH2 1.0.0.64 (patches that need it are skipped), ");
     log_dec(GetTickCount() - g_init_tick);
     log_raw(" ms after the shim loaded\n");
+    {
+        wchar_t oom_env[8];
+        if (GetEnvironmentVariableW(L"FH2MP_NO_OOMGUARD", oom_env, 8) == 0) {
+            oom_guard_install();
+        }
+    }
     if (has_arg_prefix(L"NetSessionDirectIpRoadTrip=")) {
         redirect_roadtrip_group();
     }
@@ -5805,7 +5882,10 @@ static DWORD WINAPI late_init(LPVOID unused)
         {   /* the game-bug guards here and below (hook, model, dtconv, cam, comp, travelxp, carroom, nulltorque, torqueload, garagerating, carphysics,
              * cinematics, placement) are also made in offline runs, by offline_guards */
             wchar_t env[8];
-            if (GetEnvironmentVariableW(L"FH2MP_NO_PARTYHUD", env, 8) == 0) patch_party_hud();
+            if (GetEnvironmentVariableW(L"FH2MP_NO_PARTYHUD", env, 8) == 0 && patch_party_hud() &&
+                GetEnvironmentVariableW(L"FH2MP_NO_DEVBADGE", env, 8) == 0) {
+                patch_dev_badge_hud();    /* the badge in the HUD's player list goes through party_row */
+            }
             if (GetEnvironmentVariableW(L"FH2MP_NO_RACETOAST", env, 8) == 0) patch_race_toast();
             if (GetEnvironmentVariableW(L"FH2MP_NO_HOOKGUARD", env, 8) == 0) patch_hook_guard();
             if (GetEnvironmentVariableW(L"FH2MP_NO_LOGGUARD", env, 8) == 0) patch_gameplaylog_guard();
@@ -5816,6 +5896,7 @@ static DWORD WINAPI late_init(LPVOID unused)
             if (GetEnvironmentVariableW(L"FH2MP_NO_CAMGUARD", env, 8) == 0) patch_camanim_guard();
             if (GetEnvironmentVariableW(L"FH2MP_NO_COMPGUARD", env, 8) == 0) patch_component_lookup_guard();
             if (GetEnvironmentVariableW(L"FH2MP_NO_TRAVELXPGUARD", env, 8) == 0) patch_travelxp_guard();
+            if (GetEnvironmentVariableW(L"FH2MP_NO_ENTLISTGUARD", env, 8) == 0) patch_entity_list_guard();
             if (GetEnvironmentVariableW(L"FH2MP_NO_CARROOM", env, 8) == 0) patch_carlist_room();
         }
         {   /* online only: an offline run sends no share anywhere */
@@ -5887,6 +5968,14 @@ static DWORD WINAPI late_init(LPVOID unused)
             }
             if (GetEnvironmentVariableW(L"FH2MP_NO_EVENTOPTS", env, 8) == 0 && patch_event_options()) {
                 start_eventopts();   /* the row is only added while the server answers */
+            }
+            if (GetEnvironmentVariableW(L"FH2MP_NO_LMSLAPS", env, 8) == 0) {
+                patch_lms_laps();
+                patch_lms_counter();   /* the game's own lap counter says the mode's line, in its own place and font (lms_laps.inc) */
+                /* the game's "RACE ENDS IN" countdown: the getter says 0 during the mode; off until its look is checked in a game (FH2MP_LMS_HIDE_COUNTER=1) */
+                if (GetEnvironmentVariableW(L"FH2MP_LMS_HIDE_COUNTER", env, 8) != 0) {
+                    patch_lms_countdown();
+                }
             }
             if (GetEnvironmentVariableW(L"FH2MP_NO_TUNEGATE", env, 8) == 0) {
                 patch_tune_gate();
@@ -6025,6 +6114,7 @@ static DWORD WINAPI offline_guards(LPVOID unused)
     OFFLINE_GUARD(L"FH2MP_NO_CAMGUARD", patch_camanim_guard())
     OFFLINE_GUARD(L"FH2MP_NO_COMPGUARD", patch_component_lookup_guard())
     OFFLINE_GUARD(L"FH2MP_NO_TRAVELXPGUARD", patch_travelxp_guard())
+    OFFLINE_GUARD(L"FH2MP_NO_ENTLISTGUARD", patch_entity_list_guard())
     OFFLINE_GUARD(L"FH2MP_NO_CARROOM", patch_carlist_room())
     OFFLINE_GUARD(L"FH2MP_NO_NULLTORQUE", patch_null_torque_curve())
     OFFLINE_GUARD(L"FH2MP_NO_NULLTORQUE", patch_null_torque_scale())
@@ -6255,9 +6345,22 @@ static int identity_load(void)
     HANDLE f;
 
     if (GetEnvironmentVariableW(L"FH2MP_XUID", env, 32)) {
-        for (i = 0; env[i]; i++) {
+        /* hex, with or without 0x, like fh2mp-identity.txt and the servers; anything else is ignored (it used to turn 'x' into a digit) */
+        DWORD start = env[0] == L'0' && (env[1] | 0x20) == L'x' ? 2 : 0;
+        for (i = start; env[i]; i++) {
             WCHAR c = env[i];
-            v = v * 16 + (unsigned)(c >= L'0' && c <= L'9' ? c - L'0' : (c | 0x20) - L'a' + 10);
+            if (c >= L'0' && c <= L'9') {
+                v = v * 16 + (unsigned)(c - L'0');
+            } else if ((c | 0x20) >= L'a' && (c | 0x20) <= L'f') {
+                v = v * 16 + (unsigned)((c | 0x20) - L'a' + 10);
+            } else {
+                break;
+            }
+        }
+        if (env[i] || i == start || i - start > 16) {
+            log_begin();
+            log_raw("identity: FH2MP_XUID is not 1 to 16 hex digits, ignored\n");
+            v = 0;
         }
         if (v) {
             g_xuid = v;
@@ -6634,6 +6737,10 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi *api)
         return 1;
     }
     g_api = api;
+    if (api->api_version >= 10 && api->ui_uses) {
+        api->ui_uses(g_mod, FH2_UI_USES_TOASTS);    /* Last Man Standing pop-ups (event_options.inc): the platform hooks the game's notification only for a mod that says so, here */
+    }
+    lmh_init();                              /* Last Man Standing's HUD layer: only fh2mod_init may add one (lms_hud.inc) */
     if (lstrlenW(api->azimuth_dir) >= MAX_PATH - 32) {
         api->log(g_mod, "the Azimuth folder path is too long for FH2MP's files; FH2MP does nothing");
         return 1;
@@ -6739,14 +6846,18 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi *api)
         if (GetEnvironmentVariableW(L"FH2MP_NO_RACETOAST", tmp, 8) == 0) {
             ui_race_toast_layout();    /* now: the game reads its UI files when the first screen loads */
         }
-        ui_name_tag_page();    /* the developer badge and QuickChat's message box, each with its own switch */
+        int tag = ui_name_tag_page();    /* the developer badge and QuickChat's message box, each with its own switch */
+        if (GetEnvironmentVariableW(L"FH2MP_NO_DEVBADGE", tmp, 8) == 0) {
+            ui_dev_badge_lists(tag);
+        }
     }
     {
-        wchar_t cp_env[8];
         wchar_t sm_env[8];
-        (void)cp_env;
         if (GetEnvironmentVariableW(L"FH2MP_SAMPLE", sm_env, 8) != 0) {
-            CloseHandle(CreateThread(NULL, 0, stall_sampler, NULL, 0, NULL));
+            HANDLE t = CreateThread(NULL, 0, stall_sampler, NULL, 0, NULL);
+            if (t) {
+                CloseHandle(t);
+            }
         }
     }
     {

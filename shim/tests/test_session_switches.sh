@@ -7,6 +7,9 @@ trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/t.c" <<'EOT'
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#undef _WIN32   /* the system headers are in: leave out the Windows half of the file (the launcher's hotfix list into the environment, needs the shim's log), a MinGW host would build it */
+#endif
 #include "session_switches.inc"
 static int failed;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL line %d: %s\n", __LINE__, #cond); failed++; } } while (0)

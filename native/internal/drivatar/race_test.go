@@ -9,6 +9,7 @@ import (
 	"fh2mp/internal/catalog"
 	"fh2mp/internal/db"
 	"fh2mp/internal/dbtest"
+	"fh2mp/internal/prereq"
 	"fh2mp/internal/pyjson"
 	"fh2mp/internal/pyrand"
 )
@@ -39,7 +40,7 @@ func playersStore(t *testing.T) (*Store, *db.DB, map[int64]bool) {
 		bot[asInt(get(v.(pyjson.Obj), "Xuid"))] = true
 	}
 	if len(shipped) == 0 {
-		t.Skip("no shipped Drivatars in the test catalog")
+		prereq.Missing(t, prereq.Catalog, "no shipped Drivatars in the test catalog database")
 	}
 	st := New(shipped, d)
 	st.SetRng(pyrand.New(42))

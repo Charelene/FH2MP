@@ -199,7 +199,7 @@ func clubKeywords(c *Core, r *Req, req *xls.Struct) (*xls.Struct, error) {
 }
 
 func clubRecommended(c *Core, r *Req, req *xls.Struct) (*xls.Struct, error) {
-	rows, err := c.Clubs.Recommended(r.Xuid, int(req.Int("maxResults")))
+	rows, err := c.Clubs.Recommended(r.Xuid, listLimit(req.Int("maxResults"), 100, 20))
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +222,7 @@ func kw(v int64) int64 {
 func clubSearch(c *Core, r *Req, req *xls.Struct) (*xls.Struct, error) {
 	p := req.Sub("clubSearchParams")
 	rows, err := c.Clubs.Search(clubs.SearchSpec{Privacy: p.Int("Privacy"), Region: kw(p.Int("RegionKeywordId")), Attitude: kw(p.Int("AttitudeKeywordId")),
-		Interest: kw(p.Int("InterestKeywordId")), Limit: int(req.Int("maxResults"))})
+		Interest: kw(p.Int("InterestKeywordId")), Limit: listLimit(req.Int("maxResults"), 100, 20)})
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +245,7 @@ func pyBool(v any) string {
 }
 
 func clubSearchName(c *Core, r *Req, req *xls.Struct) (*xls.Struct, error) {
-	rows, err := c.Clubs.Search(clubs.SearchSpec{Name: req.Str("clubName"), Limit: int(req.Int("maxResults"))})
+	rows, err := c.Clubs.Search(clubs.SearchSpec{Name: req.Str("clubName"), Limit: listLimit(req.Int("maxResults"), 100, 20)})
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +280,7 @@ func clubMembers(c *Core, r *Req, req *xls.Struct) (*xls.Struct, error) {
 	var rows []clubs.Member
 	var total int64
 	if club != nil {
-		if rows, err = c.Clubs.Members(cid, int(max(1, req.Int("maxMembers")))); err != nil {
+		if rows, err = c.Clubs.Members(cid, listLimit(req.Int("maxMembers"), 500, 100)); err != nil {
 			return nil, err
 		}
 		if total, err = c.Clubs.MemberCount(cid); err != nil {

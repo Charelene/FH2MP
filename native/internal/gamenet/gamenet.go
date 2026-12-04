@@ -3,13 +3,13 @@
 package gamenet
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	neturl "net/url"
@@ -38,6 +38,18 @@ type Config struct {
 	LogPath  string
 	Roadtrip bool
 	Carmeet  bool
+	// BindIP is the address of the UDP game socket and of the optional TCP tunnel listener. nil or an unspecified address (0.0.0.0, ::) means every
+	// interface, which is what the server does in production; the tests set 127.0.0.1 so that go test never opens a wildcard socket (Windows
+	// Firewall asks about every new test binary that does).
+	BindIP net.IP
+}
+
+// bindIP is the IPv4 address New binds the game and tunnel sockets to: every interface when ip is nil or unspecified, else ip itself.
+func bindIP(ip net.IP) net.IP {
+	if len(ip) == 0 || ip.IsUnspecified() {
+		return net.IPv4zero
+	}
+	return ip
 }
 
 // Tunnel limits (tunnel.py).
@@ -49,21 +61,37 @@ const (
 	perIP          = 3
 )
 
-// Tunnel timeouts (variables so the tests can shorten them).
+// Tunnel timeouts and the unproven limit (variables so the tests can change them). maxUnproven is how many connections may wait at once for their
+// first game connection or signed side-channel request when UDP auth is not "required" (then anybody may open one): the other connections of
+// maxConnections stay for players whose traffic proved itself, so a flood of empty connections cannot take every slot.
 var (
 	helloSeconds = 10.0
 	idleSeconds  = 60.0
+	maxUnproven  = 64
 )
 
-type pcgRand struct{ r *mrand.Rand }
+type pcgRand struct {
+	mu sync.Mutex
+	r  *mrand.Rand
+}
 
 func newRand() *pcgRand {
 	var seed [16]byte
 	rand.Read(seed[:])
-	return &pcgRand{mrand.New(mrand.NewPCG(binary.LittleEndian.Uint64(seed[:8]), binary.LittleEndian.Uint64(seed[8:])))}
+	return &pcgRand{r: mrand.New(mrand.NewPCG(binary.LittleEndian.Uint64(seed[:8]), binary.LittleEndian.Uint64(seed[8:])))}
 }
-func (p *pcgRand) Intn(n int) int   { return p.r.IntN(n) }
-func (p *pcgRand) Float64() float64 { return p.r.Float64() }
+func (p *pcgRand) Intn(n int) int {
+	p.mu.Lock()
+	v := p.r.IntN(n)
+	p.mu.Unlock()
+	return v
+}
+func (p *pcgRand) Float64() float64 {
+	p.mu.Lock()
+	v := p.r.Float64()
+	p.mu.Unlock()
+	return v
+}
 
 // mux sends a datagram into a tunnel's TCP connection or over the UDP socket.
 type mux struct {
@@ -85,19 +113,22 @@ func (m *mux) SendTo(data []byte, addr game.Addr) error {
 }
 
 type tconn struct {
-	c       net.Conn
-	addr    game.Addr
-	born    float64
-	lastRx  float64
-	out     chan []byte
-	done    chan struct{} // closed by tunnelClose; the writer goroutine leaves on it, so out is never closed under a sender
-	pending atomic.Int64
-	dead    atomic.Bool // set by tunnelClose on the hub goroutine, read by send on the workers
-	side    atomic.Bool // a signed side-channel request came over it (KeepSide): kept without a game connection of its own
-	why     string
-	rx      int
-	dropped atomic.Int64
+	c          net.Conn
+	addr       game.Addr
+	born       float64
+	lastRxBits atomic.Uint64
+	out        chan []byte
+	done       chan struct{} // closed by tunnelClose; the writer goroutine leaves on it, so out is never closed under a sender
+	pending    atomic.Int64
+	dead       atomic.Bool // set by tunnelClose on the hub goroutine, read by send on the workers
+	side       atomic.Bool // a signed side-channel request came over it (KeepSide): kept without a game connection of its own
+	why        string
+	rx         atomic.Int64
+	dropped    atomic.Int64
 }
+
+func (tc *tconn) lastRx() float64     { return math.Float64frombits(tc.lastRxBits.Load()) }
+func (tc *tconn) setLastRx(v float64) { tc.lastRxBits.Store(math.Float64bits(v)) }
 
 type tunnel struct {
 	mu    sync.RWMutex
@@ -176,6 +207,7 @@ type Server struct {
 
 func httpSinks() *game.Sinks {
 	client := &http.Client{Timeout: 5 * time.Second}
+	quick := &http.Client{Timeout: 3 * time.Second} // the game-mode lookup holds up a lobby start: it waits less
 	return &game.Sinks{
 		Result: func(mode string, detail pyjson.Obj, log func(string)) {
 			body, err := pyjson.Dumps(pyjson.Obj{{K: "mode", V: mode}, {K: "detail", V: detail}}, pyjson.Opts{})
@@ -210,8 +242,7 @@ func httpSinks() *game.Sinks {
 			for i, x := range xuids {
 				parts[i] = strconv.FormatUint(x, 10)
 			}
-			c := &http.Client{Timeout: 3 * time.Second}
-			resp, err := c.Get(fmt.Sprintf("%s/admin/gamemode?type=%d&xuids=%s", game.LspURL, mode, strings.Join(parts, ",")))
+			resp, err := quick.Get(fmt.Sprintf("%s/admin/gamemode?type=%d&xuids=%s", game.LspURL, mode, strings.Join(parts, ",")))
 			if err != nil {
 				return "", "", err
 			}
@@ -229,7 +260,14 @@ func httpSinks() *game.Sinks {
 func New(cfg Config) (*Server, error) {
 	game.SetDataDir(dataDir())
 	s := &Server{cfg: cfg, clk: game.NewRealClock(), events: make(chan event, 8192)}
-	addr := &net.UDPAddr{IP: net.IPv4zero, Port: cfg.Port}
+	ok := false
+	defer func() { // a failed start leaves no socket or file open
+		if !ok {
+			s.closeAll()
+		}
+	}()
+	ip := bindIP(cfg.BindIP)
+	addr := &net.UDPAddr{IP: ip, Port: cfg.Port}
 	udp, err := net.ListenUDP("udp4", addr)
 	if err != nil {
 		return nil, err
@@ -249,7 +287,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	m := &mux{udp: udp}
 	if tp, _ := strconv.Atoi(os.Getenv("FH2MP_TUNNEL_PORT")); tp != 0 {
-		l, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", tp))
+		l, err := net.Listen("tcp4", net.JoinHostPort(ip.String(), strconv.Itoa(tp)))
 		if err != nil {
 			return nil, err
 		}
@@ -301,7 +339,24 @@ func New(cfg Config) (*Server, error) {
 	if s.ctl == nil {
 		hub.Idle.Error(fmt.Sprintf("control port udp/%d on 127.0.0.1 not bound (%v): the account service cannot send assign/auth/revoke/logout/pop to this server, so lobby placement, sign-in checks and kicks do not work", ctlPort, ctlErr))
 	}
+	ok = true
 	return s, nil
+}
+
+// closeAll closes what New opened.
+func (s *Server) closeAll() {
+	if s.udp != nil {
+		s.udp.Close()
+	}
+	if s.ctl != nil {
+		s.ctl.Close()
+	}
+	if s.tl != nil {
+		s.tl.Close()
+	}
+	if s.logf != nil {
+		s.logf.Close()
+	}
 }
 
 func (s *Server) readUDP() {
@@ -366,22 +421,26 @@ func (s *Server) serveConn(tc *tconn) {
 		n, err := tc.c.Read(chunk)
 		if n > 0 {
 			buf = append(buf, chunk[:n]...)
-			for len(buf) >= 2 {
-				fl := int(binary.BigEndian.Uint16(buf))
+			off := 0 // frames are read from buf[off:]; what is left of the last one moves to the front, so buf keeps its one array
+			for len(buf)-off >= 2 {
+				fl := int(binary.BigEndian.Uint16(buf[off:]))
 				if fl > maxFrame {
 					s.events <- event{kind: 4, tc: tc, why: fmt.Sprintf("frame of %d bytes announced, limit %d (not our framing, or a corrupt stream)", fl, maxFrame)}
 					return
 				}
-				if len(buf) < 2+fl {
+				if len(buf)-off < 2+fl {
 					break
 				}
 				if fl > 0 {
-					s.events <- event{kind: 3, tc: tc, data: append([]byte(nil), buf[2:2+fl]...), addr: tc.addr}
+					s.events <- event{kind: 3, tc: tc, data: append([]byte(nil), buf[off+2:off+2+fl]...), addr: tc.addr}
 				} else {
-					s.events <- event{kind: 3, tc: tc, addr: tc.addr}
+					// Zero-length keepalive frame: update lastRx directly so empty-frame bursts cannot flood s.events.
+					tc.setLastRx(s.clk.Mono())
+					tc.rx.Add(2)
 				}
-				buf = buf[2+fl:]
+				off += 2 + fl
 			}
+			buf = buf[:copy(buf, buf[off:])]
 			if len(buf) > recvBuffer {
 				s.events <- event{kind: 4, tc: tc, why: fmt.Sprintf("%d bytes buffered without a complete frame (limit %d)", len(buf), recvBuffer)}
 				return
@@ -403,28 +462,41 @@ func (s *Server) tunnelAccept(c net.Conn) {
 	ra := c.RemoteAddr().(*net.TCPAddr)
 	ip := ra.IP.String()
 	s.tun.mu.RLock()
-	total, mine := len(s.tun.conns), 0
-	for a := range s.tun.conns {
+	total, mine, unproven := len(s.tun.conns), 0, 0
+	for a, tc := range s.tun.conns {
 		if a.IP == ip {
 			mine++
 		}
+		if !tc.side.Load() && !s.opened(a) {
+			unproven++
+		}
 	}
 	s.tun.mu.RUnlock()
-	if total >= maxConnections || mine >= perIP || !s.hub.TunnelAdmit(ip) {
+	openToAll := s.hub.UDPAuth != "required"
+	if total >= maxConnections || mine >= perIP || (openToAll && unproven >= maxUnproven) || !s.hub.TunnelAdmit(ip) {
 		why := "no player is signed in from this address (UDP auth required)"
 		if total >= maxConnections {
 			why = fmt.Sprintf("the server holds the maximum of %d connections", maxConnections)
 		} else if mine >= perIP {
 			why = fmt.Sprintf("this address already has %d connections", perIP)
+		} else if openToAll && unproven >= maxUnproven {
+			why = fmt.Sprintf("%d connections already wait for their first game connection or signed request (limit %d, UDP auth %s)", unproven, maxUnproven, s.hub.UDPAuth)
 		}
 		s.hub.Idle.LogEvery([2]any{"tunnel-refuse", why}, 60.0, "TCP connection refused: "+why, diag.Warn)
+		c.Close()
+		return
+	}
+	candAddr := game.Addr{IP: ip, Port: ra.Port}
+	if s.opened(candAddr) && !s.tun.has(candAddr) {
+		s.hub.Idle.LogEvery([2]any{"tunnel-refuse", "udp-collision"}, 60.0, "TCP connection refused: address collides with an active UDP session", diag.Warn)
 		c.Close()
 		return
 	}
 	if tcp, ok := c.(*net.TCPConn); ok {
 		tcp.SetNoDelay(true)
 	}
-	tc := &tconn{c: c, addr: game.Addr{IP: ip, Port: ra.Port}, born: now, lastRx: now, out: make(chan []byte, 4096), done: make(chan struct{})}
+	tc := &tconn{c: c, addr: candAddr, born: now, out: make(chan []byte, 4096), done: make(chan struct{})}
+	tc.setLastRx(now)
 	s.tun.mu.Lock()
 	s.tun.conns[tc.addr] = tc
 	s.tun.mu.Unlock()
@@ -446,7 +518,7 @@ func (s *Server) tunnelClose(tc *tconn, why string) {
 	}
 	tc.dead.Store(true)
 	diag.Get("tunnel").Info(fmt.Sprintf("TCP connection closed: port=%d %s %s", tc.addr.Port, tc.why,
-		diag.KV(diag.KVP{K: "lived_s", V: int(s.clk.Mono() - tc.born)}, diag.KVP{K: "rx_bytes", V: tc.rx})))
+		diag.KV(diag.KVP{K: "lived_s", V: int(s.clk.Mono() - tc.born)}, diag.KVP{K: "rx_bytes", V: tc.rx.Load()})))
 	tc.c.Close()
 	close(tc.done) // not close(tc.out): a worker's send may be in flight, and a send on a closed channel would end the process
 	s.hub.Stop(func() { s.hub.TunnelClosed(tc.addr) })
@@ -463,9 +535,10 @@ func (s *Server) tunnelSweep(now float64) {
 	}
 	s.tun.mu.RUnlock()
 	for _, c := range all {
+		last := c.lastRx()
 		switch {
-		case now-c.lastRx > idleSeconds:
-			s.tunnelClose(c, fmt.Sprintf("silent for %.0f s (limit %g, the proxy sends a keep-alive every 15 s)", now-c.lastRx, idleSeconds))
+		case now-last > idleSeconds:
+			s.tunnelClose(c, fmt.Sprintf("silent for %.0f s (limit %g, the proxy sends a keep-alive every 15 s)", now-last, idleSeconds))
 		case now-c.born > helloSeconds && !s.opened(c.addr) && !c.side.Load():
 			s.tunnelClose(c, fmt.Sprintf("no game connection opened and no signed side-channel request within %g s (the first datagrams were rejected, or none came)", helloSeconds))
 		}
@@ -482,7 +555,6 @@ func (s *Server) Run() error {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() { <-sig; s.events <- event{kind: 5} }()
-	_ = context.Background
 	lastSweep := 0.0
 	nxtAt := 0.0
 	timer := time.NewTimer(10 * time.Millisecond)
@@ -490,6 +562,10 @@ func (s *Server) Run() error {
 	handle := func(ev event) bool {
 		switch ev.kind {
 		case 0:
+			if s.tun != nil && s.tun.has(ev.addr) {
+				// Never route raw UDP datagrams into an active TCP tunnel session sharing the same (IP, Port).
+				return true
+			}
 			s.hub.HandleDatagram(ev.data, ev.addr)
 		case 1:
 			text, from := string(ev.data), &game.Addr{IP: ev.ctl.IP.String(), Port: ev.ctl.Port}
@@ -497,8 +573,8 @@ func (s *Server) Run() error {
 		case 2:
 			s.tunnelAccept(ev.conn)
 		case 3:
-			ev.tc.lastRx = s.clk.Mono()
-			ev.tc.rx += len(ev.data) + 2
+			ev.tc.setLastRx(s.clk.Mono())
+			ev.tc.rx.Add(int64(len(ev.data) + 2))
 			if len(ev.data) > 0 {
 				s.hub.HandleDatagram(ev.data, ev.addr)
 			}
@@ -518,12 +594,14 @@ func (s *Server) Run() error {
 		if wait < 0 {
 			wait = 0
 		}
+		timer.Reset(wait) // Go 1.23 timers: Reset drops a fire that was not received, so no stale tick comes through
 		select {
 		case ev := <-s.events:
 			if !handle(ev) {
 				return s.shutdown()
 			}
-			for drained := false; !drained; {
+			drainStart := s.clk.Mono()
+			for drained, nEv := false, 1; !drained && nEv < 256 && s.clk.Mono()-drainStart < 0.005; nEv++ {
 				select {
 				case ev := <-s.events:
 					if !handle(ev) {
@@ -533,7 +611,7 @@ func (s *Server) Run() error {
 					drained = true
 				}
 			}
-		case <-time.After(wait):
+		case <-timer.C:
 		}
 		if s.hub.Workers() > 0 {
 			nxtAt = s.hub.StepHub()

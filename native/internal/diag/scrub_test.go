@@ -29,7 +29,7 @@ func TestScrubMatchesTheRegexOnCraftedTexts(t *testing.T) {
 func TestScrubMatchesTheRegexOnTheRecordedTraces(t *testing.T) {
 	files, _ := filepath.Glob("../../testdata/game_*.json")
 	if len(files) == 0 {
-		t.Skip("no traces")
+		t.Fatal("the recorded traces are part of the repository: none in testdata")
 	}
 	n := 0
 	var walk func(v any)

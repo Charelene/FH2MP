@@ -24,6 +24,11 @@ int main(void)
     CHECK(sm_skip(0x202 | SM_SF | SM_OF, 0));       /* ... and without a list it is skipped */
     CHECK(!sm_skip(0x202 | SM_OF, 0));              /* SF not equal to OF: less, jle taken */
 
+    /* #574: the call the count guard takes over goes to the getter that read NULL+0x24, with the machine in rcx (from r15) */
+    CHECK(g_sm_count_call[3] == 0xe8 && sm_call_target(SM_COUNT_CALL, g_sm_count_call + 3) == SM_COUNT_FN);
+    CHECK(g_sm_count_call[0] == 0x49 && g_sm_count_call[1] == 0x8b && g_sm_count_call[2] == 0xcf);   /* mov rcx,r15 */
+    CHECK(g_sm_count_fn[3] == 0x24 && g_sm_count_fn[6] == 0x20 && g_sm_count_fn[7] == 0xc3);         /* [rcx+0x24], then +0x20, ret */
+
     if (!failed) puts("state machine guard: all checks pass");
     return failed != 0;
 }

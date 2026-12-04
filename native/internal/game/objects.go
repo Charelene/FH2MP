@@ -229,14 +229,48 @@ func (w *World) rememberAndRelay(peer *Peer, mtype, router, oid int, tid *int, s
 	}
 	if len(hist) >= limit {
 		hist = replay.Compact(router, hist, netv2.MsgObjectUpdate)
-		peer.CompactAt[key] = maxInt(256, 2*len(hist))
 		if len(hist) > RelayHistoryCap {
 			hist = append(hist[:1], hist[len(hist)-RelayHistoryCap+1:]...)
 		}
+		peer.CompactAt[key] = minInt(RelayHistoryCap, maxInt(256, 2*len(hist)))
 		if track {
 			rhist = replay.Compact(router, rhist, netv2.MsgObjectUpdate)
 			if len(rhist) > RelayHistoryCap {
 				rhist = append(rhist[:1], rhist[len(rhist)-RelayHistoryCap+1:]...)
+			}
+		}
+	}
+	peerCap := PeerRelayHistoryCap
+	if !peer.Connected {
+		peerCap = HalfOpenRelayHistoryCap
+	}
+	totalHist := 0
+	for _, k := range peer.Objs.Keys() {
+		if k == key {
+			continue
+		}
+		if h, ok := peer.Objs.Get(k); ok {
+			totalHist += len(h)
+		}
+	}
+	if avail := peerCap - totalHist; avail <= 0 {
+		if len(hist) > 1 {
+			hist = hist[:1]
+		}
+		if track && len(rhist) > 1 {
+			rhist = rhist[:1]
+		}
+	} else if len(hist) > avail {
+		if avail == 1 {
+			hist = hist[:1]
+		} else {
+			hist = append(hist[:1], hist[len(hist)-avail+1:]...)
+		}
+		if track && len(rhist) > avail {
+			if avail == 1 {
+				rhist = rhist[:1]
+			} else {
+				rhist = append(rhist[:1], rhist[len(rhist)-avail+1:]...)
 			}
 		}
 	}
@@ -530,7 +564,7 @@ func (w *World) ReplayFrom(newcomer, q *Peer, routers, skip map[int]bool) {
 
 // EarlyIntroduction returns point when FH2MP_INTRODUCE_AT asks for it here and this connected client is in Free Roam, else "".
 func (w *World) EarlyIntroduction(peer *Peer, point string) string {
-	freeRoam := !w.Roadtrip && peer.LobbyType != LobbyTypeCarMeet
+	freeRoam := !w.Roadtrip && !isCarMeetType(peer.LobbyType)
 	if point == w.IntroduceAt && peer.Connected && freeRoam {
 		return point
 	}
@@ -571,7 +605,7 @@ func (w *World) sessionHostGets(q *Peer) bool {
 		_, racer := w.Wager.Racers[q]
 		return racer
 	}
-	return q.LobbyType != LobbyTypeCarMeet
+	return !isCarMeetType(q.LobbyType)
 }
 
 // sessionHostAudience names who sessionHostGets sends to, for the log.
@@ -823,20 +857,24 @@ func pyBool(b bool) string {
 }
 
 // sessionHostCreateVars is SessionHostSynced as this player's game gets it at the handshake (nil = every default): LobbyType where it is
-// not the default (Free Roam) or the game came in as another type (an accepted invite enters through a Car Meet), PrivacyMode for a private
-// game, GroupSatNavNode while a Free Roam group route is set.
+// not the default (mainland Free Roam: SyncedEnum<NetworkLobbyType,2,3,0> starts at 2, game+0x180ff70), so every Storm Island type, or the
+// game came in as another type (an accepted invite enters through a Car Meet), PrivacyMode for a private game, GroupSatNavNode while a Free
+// Roam group route is set.
 func (w *World) sessionHostCreateVars(peer *Peer) netv2.VarsWriter {
 	lobby := -1
-	if w.Roadtrip {
+	switch {
+	case w.Roadtrip && w.Island:
+		lobby = LobbyTypeIslandRoadTrip
+	case w.Roadtrip:
 		lobby = LobbyTypeRoadTrip
-	} else if peer.LobbyType == LobbyTypeCarMeet {
-		lobby = LobbyTypeCarMeet
-	} else if peer.ClaimedLobbyType != 0 && peer.ClaimedLobbyType != peer.LobbyType {
+	case isCarMeetType(peer.LobbyType), isIslandType(peer.LobbyType):
+		lobby = peer.LobbyType
+	case peer.ClaimedLobbyType != 0 && peer.ClaimedLobbyType != peer.LobbyType:
 		lobby = peer.LobbyType
 	}
-	inviteOnly := w.Private && !w.Roadtrip && peer.LobbyType != LobbyTypeCarMeet
+	inviteOnly := w.Private && !w.Roadtrip && !isCarMeetType(peer.LobbyType)
 	route := w.GroupSatNav
-	if !w.groupRouteWorld() || peer.LobbyType != LobbyTypeFreeRoam {
+	if !w.groupRouteWorld() || !isFreeRoamType(peer.LobbyType) {
 		route = 0
 	}
 	if lobby < 0 && !inviteOnly && route == 0 {
@@ -865,7 +903,7 @@ func (w *World) KeepPrivateLeader(why string) {
 	}
 	var first *Peer
 	for _, q := range w.Peers.Values() {
-		if q.Connected && q.Entered && q.LobbyType != LobbyTypeCarMeet && (first == nil || q.ConnectedAt < first.ConnectedAt) {
+		if q.Connected && q.Entered && !isCarMeetType(q.LobbyType) && (first == nil || q.ConnectedAt < first.ConnectedAt) {
 			first = q
 		}
 	}

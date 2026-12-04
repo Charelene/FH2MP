@@ -772,6 +772,9 @@ func (s *Store) ChangeRole(actor, target, newRole int64) (*Club, int64, error) {
 		if actor == target && newRole > role {
 			return fail("insufficient privileges", "no_privilege")
 		}
+		if actor == target && role == RoleLeader && newRole < RoleLeader {
+			return fail("promote another member to Leader first", "no_privilege")
+		}
 		if newRole == RoleCoLeader && tr != RoleCoLeader {
 			r, err := t.One("SELECT COUNT(*) FROM club_members WHERE club_id=? AND role=?", c.ID, RoleCoLeader)
 			if err != nil {
@@ -782,7 +785,17 @@ func (s *Store) ChangeRole(actor, target, newRole int64) (*Club, int64, error) {
 			}
 		}
 		if newRole == RoleLeader && actor != target {
-			if _, err := t.Exec("UPDATE club_members SET role=?, status_changed=? WHERE xuid=?", RoleCoLeader, Now(), actor); err != nil {
+			demoteTo := RoleCoLeader
+			if tr != RoleCoLeader {
+				r, err := t.One("SELECT COUNT(*) FROM club_members WHERE club_id=? AND role=?", c.ID, RoleCoLeader)
+				if err != nil {
+					return err
+				}
+				if r.IntAt(0) >= MaxCoLeaders {
+					demoteTo = RoleMember
+				}
+			}
+			if _, err := t.Exec("UPDATE club_members SET role=?, status_changed=? WHERE xuid=?", demoteTo, Now(), actor); err != nil {
 				return err
 			}
 		}

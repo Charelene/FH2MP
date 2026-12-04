@@ -25,12 +25,12 @@ type fakeHub struct {
 func (h *fakeHub) Populations() (map[string][]string, bool) { return h.pops, h.have }
 func (h *fakeHub) Control(text string)                      { h.control = append(h.control, text) }
 func (h *fakeHub) Query(string) pyjson.Obj                  { return nil }
-func (h *fakeHub) Tools(string) string                      { return "" }
+func (h *fakeHub) ControlThenQuery(c, q string) pyjson.Obj  { h.Control(c); return h.Query(q) }
 
 func load(t *testing.T) (ops []any, results []any) {
 	f, err := os.Open("../../testdata/xbl.json.gz")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal("the frozen fixture is part of the repository:", err)
 	}
 	defer f.Close()
 	zr, err := gzip.NewReader(f)

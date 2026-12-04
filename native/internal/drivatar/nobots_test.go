@@ -6,6 +6,7 @@ import (
 
 	"fh2mp/internal/db"
 	"fh2mp/internal/dbtest"
+	"fh2mp/internal/prereq"
 	"fh2mp/internal/pyjson"
 )
 
@@ -33,7 +34,7 @@ func TestNoBotsOnceThereArePlayers(t *testing.T) {
 		shipped = append(shipped, v.(pyjson.Obj))
 	}
 	if len(shipped) == 0 {
-		t.Skip("no shipped Drivatars in the test catalog")
+		prereq.Missing(t, prereq.Catalog, "no shipped Drivatars in the test catalog database")
 	}
 	st := New(shipped, d)
 	bot := map[int64]bool{}

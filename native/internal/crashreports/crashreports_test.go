@@ -26,7 +26,7 @@ import (
 func load(t *testing.T) pyjson.Obj {
 	f, err := os.Open("../../testdata/crash.json.gz")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal("the frozen fixture is part of the repository:", err)
 	}
 	defer f.Close()
 	zr, err := gzip.NewReader(f)
@@ -590,6 +590,83 @@ func TestOptionalMemoryField(t *testing.T) {
 	}
 	if CommentBody(rid, old, LinkBase) != CommentBody(rid, without, LinkBase) || strings.Contains(CommentBody(rid, old, LinkBase), "Memory") {
 		t.Fatal("a report without memory must read as before")
+	}
+}
+
+// #550, #571 (report bbdc69392c1c1642): Encore 2.1.6 sent a Forza Horizon 3 crash as Forza Horizon 2's; its platform log says which game
+// Azimuth started. Another game's reports go to their own folder, issue index and repository; Forza Horizon 2's stay where they were.
+func TestReportsAreFiledByTheirGame(t *testing.T) {
+	plat := "05:18:48.955 game folder I:\\\\Games\\\\Forza Horizon 2\\\\Anthem_1.0.0.64_x64__8wekyb3d8bbwe\\\\Mount\\n" +
+		"05:18:51.392 game: Azimuth started Forza Horizon 3 (title 4ce1dfab), not Forza Horizon 2. The platform and its mods leave it alone\\n"
+	body := `{"v": 1, "fields": {"date": "2026-11-26 04:18 UTC"%s}, "files": {"azimuth.log": "[+8.1] CRASHED exception 0x80000003 at game+0x367b9f"%s}}`
+	sent := func(fields, files string) *Report {
+		t.Helper()
+		r, err := parseReport(t, fmt.Sprintf(body, fields, files))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if g := StartedGame(sent("", `, "platform.log": "`+plat+`"`)); g != "Forza Horizon 3" {
+		t.Fatalf("started %q", g)
+	}
+	if g := StartedGame(sent("", `, "platform-20261126-051600-13536.log": "`+plat+`"`)); g != "Forza Horizon 3" {
+		t.Fatalf("an older platform log: %q", g)
+	}
+	if g := StartedGame(sent("", `, "platform.log": "05:03:36.719 game: Azimuth started Forza Horizon 2 (the 24 Nov 2015 exe)\\n"`)); g != "Forza Horizon 2" {
+		t.Fatalf("fh2 %q", g)
+	}
+	if GameSlug("") != "" || GameSlug("Forza Horizon 2") != "" || GameSlug("Forza Horizon 3") != "fh3" || GameSlug("Forza Motorsport 5") != "other" {
+		t.Fatal("slugs")
+	}
+
+	base := t.TempDir()
+	var calls []string
+	answer := func(req *http.Request) (*http.Response, error) {
+		calls = append(calls, req.Method+" "+req.URL.String())
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"number": 7}`))}, nil
+	}
+	var logs []string
+	store := New(base, &GitHub{Repo: "o/fh2", Token: "t", Open: answer}, func(s string) { logs = append(logs, s) }, false, LinkBase)
+	store.Others = map[string]*GitHub{"fh3": {Repo: "o/fh3", Token: "t", Open: answer}}
+	n := 0
+	store.Token = func() string { n++; return fmt.Sprintf("%016x", n) }
+	payload := func(fields, files string) any {
+		v, err := pyjson.Parse(fmt.Sprintf(body, fields, files))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	rid3, err := store.Submit(payload("", `, "platform.log": "`+plat+`"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rid2, err := store.Submit(payload("", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(base, "fh3", rid3, "report.json"), filepath.Join(base, rid2, "report.json"), filepath.Join(base, "fh3", "issues.json")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+	}
+	meta, _ := os.ReadFile(filepath.Join(base, "fh3", rid3, "report.json"))
+	if !strings.Contains(string(meta), `"game": "Forza Horizon 3"`) || !strings.Contains(string(meta), `"issue": 7`) {
+		t.Fatalf("fh3 report.json: %s", meta)
+	}
+	if len(calls) != 2 || !strings.Contains(calls[0], "/repos/o/fh3/issues") || !strings.Contains(calls[1], "/repos/o/fh2/issues") {
+		t.Fatalf("calls %v", calls)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "game 'Forza Horizon 3' from its platform log") {
+		t.Fatalf("logs %v", logs)
+	}
+	if data, err := store.Download(rid3, "platform.log"); err != nil || !strings.Contains(string(data), "Azimuth started Forza Horizon 3") {
+		t.Fatalf("download from the game's folder: %v", err)
+	}
+	store.Others = nil
+	if _, err := store.Submit(payload(`, "game": "Forza Horizon 3"`, "")); err != nil || len(calls) != 2 {
+		t.Fatalf("no repository for the game: kept, no issue (%v, %d calls)", err, len(calls))
 	}
 }
 

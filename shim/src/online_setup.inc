@@ -122,11 +122,30 @@ static int patch_qos_timeout(void)
 typedef int *(*qos_measure_fn)(int *result, unsigned probes, unsigned timeout_ms, unsigned limit);
 static qos_measure_fn g_qos_measure_original;
 static volatile LONG g_qos_measure_fixed;
+static volatile LONG g_qos_measure_calls;
 
 static int *qos_measure(int *result, unsigned probes, unsigned timeout_ms, unsigned limit)
 {
     int *r = g_qos_measure_original(result, probes, timeout_ms, limit);
+    LONG calls = InterlockedIncrement(&g_qos_measure_calls);
 
+    /* a search made inside a lobby stalled after GetPlayerSkills with no match request (2026-11-24, lsp.log run 01880442) and this hook
+     * logged nothing, so the result the game got there is not known; the first 12 measurements of a run are written with their answer */
+    if (r && calls <= 12) {
+        log_begin();
+        log_raw("online-setup: QoS measurement #");
+        log_dec((unsigned long)calls);
+        log_raw(" came back with hr 0x");
+        log_hex((unsigned long long)(unsigned)*r, 8);
+        log_raw(*r == FH2_QOS_UNREACHABLE ? ", reported as success below" : *r == 0 ? ", passed on" : ", passed on unchanged");
+        log_raw(" (probes ");
+        log_dec((unsigned long)probes);
+        log_raw(", timeout ");
+        log_dec((unsigned long)timeout_ms);
+        log_raw(" ms, limit ");
+        log_dec((unsigned long)limit);
+        log_raw(")\n");
+    }
     if (r && *r == FH2_QOS_UNREACHABLE) {
         *r = 0;
         if (InterlockedIncrement(&g_qos_measure_fixed) == 1) {
