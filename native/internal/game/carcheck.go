@@ -272,18 +272,18 @@ func (w *World) TrackSpeed(peer *Peer, pos [3]float64, stamp *uint64, scene *int
 	} else {
 		peer.ClimbS = 0
 	}
-	if peer.ClimbS >= FlightSeconds && !peer.Flagged("flight") {
+	if FlightPolicy != "off" && peer.ClimbS >= FlightSeconds && !peer.Flagged("flight") {
 		peer.Flag("flight")
 		trusted := w.trusted(peer.Xuid)
 		tail := ""
-		if SpeedPolicy == "kick" && trusted {
+		if FlightPolicy == "kick" && trusted {
 			tail = ": trusted account, not kicked"
-		} else if SpeedPolicy == "kick" {
+		} else if FlightPolicy == "kick" {
 			tail = ": ending the connection"
 		}
 		w.Logf("FLIGHT: owner %d xuid %#x car %s climbing at %.0f km/h for %.0f s, now at height %.0f%s",
 			peer.Owner, peer.Xuid, modelStr(peer), climb, peer.ClimbS, pos[1], tail)
-		if SpeedPolicy == "kick" && !trusted && peer.KickReason == nil {
+		if FlightPolicy == "kick" && !trusted && peer.KickReason == nil {
 			r := fmt.Sprintf("flying (%.0f km/h climb)", climb)
 			peer.leaving(&r)
 		}
@@ -309,6 +309,9 @@ func (w *World) TrackSpeed(peer *Peer, pos [3]float64, stamp *uint64, scene *int
 		peer.SoftS += dt
 	} else {
 		peer.SoftS = 0
+	}
+	if SpeedPolicy == "off" {
+		return
 	}
 	if peer.HardS >= SpeedSeconds && !peer.Flagged("hard") {
 		peer.Flag("hard")
