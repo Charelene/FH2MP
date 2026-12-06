@@ -451,9 +451,34 @@ var (
 	tidRe     = rx(`^\d+ tid=\d+ `)
 )
 
+var threadNameRe = rx(` on thread \d+ \(([^()]{1,60})\)`)
+
+// threadKey: a crash at an address in no module (a bare 0x...) whose line names its thread is keyed by the thread's name and the address's low 16 bits.
+// Windows places a DLL at 64 KB granularity, so the same crash of one DLL that is not in the module list lands at a different address every start and
+// only its low 16 bits stay: prod #615 and #620 (2026-12-03..05) were one Azimuth pipelines terminate, at 0x7ffaffe92139 and 0x7ffb1b122139.
+func threadKey(code, at, line string) (string, string, bool) {
+	if !strings.HasPrefix(at, "0x") && !strings.HasPrefix(at, "0X") {
+		return "", "", false
+	}
+	m, _ := threadNameRe.FindStringMatch(line)
+	v, err := strconv.ParseUint(at[2:], 16, 64)
+	if m == nil || err != nil {
+		return "", "", false
+	}
+	name := pyStrip(group(m, 1))
+	if name == "" || strings.HasPrefix(name, "modified:") { // the list of changed modules after an unnamed thread, not a name
+		return "", "", false
+	}
+	low := fmt.Sprintf("%04x", v&0xffff)
+	return strings.ToLower(code) + "@" + strings.ToLower(name) + "+0x" + low, "Crash " + code + " at 0x..." + low + " on thread " + name, true
+}
+
 // Signature names a crash by its exception and address, so the same crash from different players lands in one issue: (key, title).
 func Signature(line string) (string, string) {
 	if m, _ := codeRe.FindStringMatch(line); m != nil {
+		if k, t, ok := threadKey(group(m, 1), group(m, 2), line); ok {
+			return k, t
+		}
 		return strings.ToLower(group(m, 1)) + "@" + strings.ToLower(group(m, 2)), "Crash " + group(m, 1) + " at " + group(m, 2)
 	}
 	if m, _ := stopRe.FindStringMatch(line); m != nil {
