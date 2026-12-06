@@ -76,6 +76,16 @@ func callName(class, method, host string) string {
 	return "?"
 }
 
+// noSchemaLine: the line for a call with no handler and no _Results struct. When the schema has its _Parameters, the game sends it and reads nothing
+// back (OnlineProfile UpdateAll, UpdateAllTables, UpdateCarSetup, DeleteCarSetup, DeleteLivery, GameplayLog Write, User SetFriends: 406 WARN lines on
+// prod on 2026-12-05), so the empty OK is the whole answer: DEBUG. A call the schema does not know at all stays WARN.
+func noSchemaLine(cls, method string, hasParameters bool) (int, string) {
+	if hasParameters {
+		return diag.Debug, fmt.Sprintf("  %s %s has no results in the schema and no handler; answering OK with empty body", cls, method)
+	}
+	return diag.Warn, fmt.Sprintf("  no schema for %s %s; answering OK with empty body (a call this server does not know)", cls, method)
+}
+
 // handleXls runs one Xls call and returns the framed response.
 func (c *Core) handleXls(r *Req, cls, method string, body []byte) []byte {
 	base, _, _ := strings.Cut(cls, ",")
@@ -114,7 +124,8 @@ func (c *Core) handleXls(r *Req, cls, method string, body []byte) []byte {
 	}
 	rname, rfields := c.findStruct(cls, method, "_Results")
 	if rfields == nil && !have {
-		c.LogEvery(r, fmt.Sprintf("no-schema/%v", key), 600, fmt.Sprintf("  no schema for %s %s; answering OK with empty body (a call this server does not know)", cls, method), diag.Warn, "")
+		level, msg := noSchemaLine(cls, method, pfields != nil)
+		c.LogEvery(r, fmt.Sprintf("no-schema/%v", key), 600, msg, level, "")
 		return frame(nil, 0, 0, nil)
 	}
 	var result *xls.Struct
