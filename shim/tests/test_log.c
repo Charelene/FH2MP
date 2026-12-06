@@ -83,6 +83,7 @@ int main(int argc, char **argv)
             "camanim: a camera animation player (mode 3) has no space provider; its position stays as it is instead of a NULL read at game+0x1031ece (#1)\n",
             "complookup: a component lookup on a missing (NULL) entity, called from game+0x2d8e00, answered 'no component' instead of reading address 0x68 at game+0x2d8ea4 (#1)\n",
             "travelxp: a route's XP was not rounded: the travel XP component's RoundXPTo is 0 (it would divide by zero at game+0x66a492); the XP is the route's own, clamped to MinXP..MaxXP (#1)\n",
+            "drivatarlist: a local profile was given no Drivatar: record 0 of a list of 0 (it would read address 0 at game+0x12467e3) (#1)\n",
             "carroom: a new world's car list has room for 256 cars before it would move (the list moved under a worker thread in #486) (#1)\n",
             "nulltorque: skipped a car's torque curve scale\n",
             "torqueload: a car's engine curve is not usable; the native fallback is used\n",
