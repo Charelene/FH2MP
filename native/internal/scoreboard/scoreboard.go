@@ -515,6 +515,20 @@ func stringsAny(l []string) []any {
 	return out
 }
 
+// noRunLine: the refusal of a ghost whose scoreId matches no submission. An all-zero scoreId is a game that was given none (its SubmitScore was
+// refused, so the game uploads the ghost with an empty id; all 30 such lines on prod on 2026-12-05): the refusal already has its own line, INFO.
+// Any other unknown scoreId stays WARN.
+func noRunLine(scoreID []byte) (int, string) {
+	zero := len(scoreID) > 0
+	for _, b := range scoreID {
+		zero = zero && b == 0
+	}
+	if zero {
+		return diag.Info, "ghost upload ignored: its scoreId is empty (the game got none, its SubmitScore was refused)"
+	}
+	return diag.Warn, "ghost upload refused: no submission has this scoreId (the SubmitScore was refused, or is from before a database restore)"
+}
+
 // AttachGhost stores the ghost `xuid` uploads for its own SubmitScore (matched by the scoreId we issued) and judges the run. The first upload stands:
 // the same bytes again are a harmless retry, anything else is refused. Returns (submission id, run is newly public), or (0, false) if refused.
 func (s *Store) AttachGhost(scoreID, data []byte, xuid int64) (int64, bool, error) {
@@ -534,8 +548,13 @@ func (s *Store) AttachGhostAs(scoreID, data []byte, xuid int64, ownCars bool) (i
 		sidText = sidText[:8]
 	}
 	if r == nil {
-		log.Warn("ghost upload refused: no submission has this scoreId (the SubmitScore was refused, or is from before a database restore) " +
-			diag.KV(diag.KVP{K: "xuid", V: hexX(xuid)}, diag.KVP{K: "score_id", V: sidText}, diag.KVP{K: "bytes", V: len(data)}))
+		level, msg := noRunLine(scoreID)
+		line := msg + " " + diag.KV(diag.KVP{K: "xuid", V: hexX(xuid)}, diag.KVP{K: "score_id", V: sidText}, diag.KVP{K: "bytes", V: len(data)})
+		if level == diag.Info {
+			log.Info(line)
+		} else {
+			log.Warn(line)
+		}
 		return 0, false, nil
 	}
 	row := rowOf(r)

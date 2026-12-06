@@ -41,7 +41,16 @@ typedef struct {
     int kind;
     unsigned long long since;
     int sent;
+    unsigned long long left_over; /* the race over (over_at) the local console left its event after: it is not the next event's */
 } rs_state;
+
+/* The local console left its event (ParticipatingInRace 0) with this race over as the last one: a later event the player is picked for has seen no race
+ * over until the next InRace update. net_watch.inc keeps over_at until then, and the player can be picked for the next event long before it; that event
+ * was then reported against the previous race's over (digest triage 2026-12-06). */
+static void rs_left(rs_state *st, unsigned long long over_at)
+{
+    if (over_at) st->left_over = over_at;
+}
 
 /* Which episode `in` is in, and since when (ticks). */
 static int rs_episode(const rs_in *in, unsigned long long *since)
@@ -63,7 +72,11 @@ static int rs_episode(const rs_in *in, unsigned long long *since)
 static int rs_step(rs_state *st, const rs_in *in, unsigned long long now, unsigned *secs)
 {
     unsigned long long since = 0, age;
-    int kind = rs_episode(in, &since);
+    rs_in cur = *in;
+    int kind;
+    if (in->part == 0) rs_left(st, in->over_at);
+    if (cur.over_at && cur.over_at == st->left_over) cur.over_at = 0;
+    kind = rs_episode(&cur, &since);
     if (kind == RS_NONE) {
         st->kind = RS_NONE;
         st->sent = 0;
@@ -174,6 +187,7 @@ static void results_wait_tick(void)
     if (g_rs_off || !g_rs_img) return;
     memset(&in, 0, sizeof in);
     if (!rs_console(vars, &in.part, &in.in_race) || in.part != 1) {
+        if (in.part == 0) rs_left(&g_rs, (unsigned long long)g_nw_over_at);
         g_rs.kind = RS_NONE;
         g_rs.sent = 0;
         g_rs_idle_has = 0;
