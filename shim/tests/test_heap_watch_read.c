@@ -217,13 +217,14 @@ int main(void)
         CHECK(strstr(line2, " small, sampled)") != NULL);
     }
 
-    /* the game image is mapped, not a module: its addresses read game+0x... */
+    /* the game image is mapped, not a module: its addresses read game+0x... The stand-in base is one no module uses: under Wine test.exe
+       itself loads at the game's 0x140000000 (no ASLR), and an address inside the game's range is the game's. */
     g_lines[0] = 0;
     health_census_modules();
     log_begin();
-    heap_watch_where(0x140000000ull + 0x125d9b1, 0x140000000ull);
+    heap_watch_where(0x200000000000ull + 0x125d9b1, 0x200000000000ull);
     log_raw(", ");
-    heap_watch_where(exe + 0x1234, 0x140000000ull);
+    heap_watch_where(exe + 0x1234, 0x200000000000ull);
     log_raw("\n");
     CHECK(strstr(g_lines, "game+0x125d9b1, test.exe+0x1234\n") != NULL);
 
