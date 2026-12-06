@@ -2367,6 +2367,7 @@ static int patch_online_meet(void)
 #include "component_lookup_guard.inc"
 #include "travelxp_guard.inc"
 #include "entity_list_guard.inc"
+#include "drivatar_list_guard.inc"
 #include "oom_guard.inc"
 #include "carlist_room.inc"
 #include "net_watch.inc"
@@ -5879,8 +5880,8 @@ static DWORD WINAPI late_init(LPVOID unused)
             if (GetEnvironmentVariableW(L"FH2MP_NO_STALLTRACE", env, 8) == 0) patch_stall_trace();
         }
 #endif
-        {   /* the game-bug guards here and below (hook, model, dtconv, cam, comp, travelxp, carroom, nulltorque, torqueload, garagerating, carphysics,
-             * cinematics, placement) are also made in offline runs, by offline_guards */
+        {   /* the game-bug guards here and below (hook, model, dtconv, cam, comp, travelxp, drivatar, carroom, nulltorque, torqueload, garagerating,
+             * carphysics, cinematics, placement) are also made in offline runs, by offline_guards */
             wchar_t env[8];
             if (GetEnvironmentVariableW(L"FH2MP_NO_PARTYHUD", env, 8) == 0 && patch_party_hud() &&
                 GetEnvironmentVariableW(L"FH2MP_NO_DEVBADGE", env, 8) == 0) {
@@ -5897,6 +5898,7 @@ static DWORD WINAPI late_init(LPVOID unused)
             if (GetEnvironmentVariableW(L"FH2MP_NO_COMPGUARD", env, 8) == 0) patch_component_lookup_guard();
             if (GetEnvironmentVariableW(L"FH2MP_NO_TRAVELXPGUARD", env, 8) == 0) patch_travelxp_guard();
             if (GetEnvironmentVariableW(L"FH2MP_NO_ENTLISTGUARD", env, 8) == 0) patch_entity_list_guard();
+            if (GetEnvironmentVariableW(L"FH2MP_NO_DRIVATARGUARD", env, 8) == 0) patch_drivatar_list_guard();
             if (GetEnvironmentVariableW(L"FH2MP_NO_CARROOM", env, 8) == 0) patch_carlist_room();
         }
         {   /* online only: an offline run sends no share anywhere */
@@ -6115,6 +6117,7 @@ static DWORD WINAPI offline_guards(LPVOID unused)
     OFFLINE_GUARD(L"FH2MP_NO_COMPGUARD", patch_component_lookup_guard())
     OFFLINE_GUARD(L"FH2MP_NO_TRAVELXPGUARD", patch_travelxp_guard())
     OFFLINE_GUARD(L"FH2MP_NO_ENTLISTGUARD", patch_entity_list_guard())
+    OFFLINE_GUARD(L"FH2MP_NO_DRIVATARGUARD", patch_drivatar_list_guard())
     OFFLINE_GUARD(L"FH2MP_NO_CARROOM", patch_carlist_room())
     OFFLINE_GUARD(L"FH2MP_NO_NULLTORQUE", patch_null_torque_curve())
     OFFLINE_GUARD(L"FH2MP_NO_NULLTORQUE", patch_null_torque_scale())
