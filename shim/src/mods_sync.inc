@@ -21,6 +21,7 @@
  * FH2MP_NO_MODSYNC=1 turns the sharing off (the NOS rule stays). */
 #include "mods_wire.h"
 #include "ug_status.h"
+#include "side_poll_rule.inc"
 
 #define NOS_WHO "FH2MP"
 #define NOS_RULE_MS 100u
@@ -314,7 +315,8 @@ static DWORD WINAPI mods_worker(void *unused)
 {
     HMODULE ws = LoadLibraryW(L"ws2_32.dll");
     SOCKET s = INVALID_SOCKET;
-    ULONGLONG seq = 0, received = 0, generation = 0, last_send = 0, polls = 0, ug_next = 0, ug_checked = 0, ug_stamp = 0, ug_again = 0;
+    ULONGLONG seq = 0, received = 0, generation = 0, last_send = 0, polls = 0, ug_next = 0, ug_checked = 0, ug_stamp = 0, ug_again = 0, heard = 0;
+    int quiet_told = 0;
     void *ug_car = NULL;
     SOCKET (WSAAPI *make_socket)(int, int, int) = NULL;
     int (WSAAPI *nonblocking)(SOCKET, long, u_long *) = NULL;
@@ -372,13 +374,13 @@ static DWORD WINAPI mods_worker(void *unused)
         if (generation != current_generation) {
             if (s != INVALID_SOCKET) close_socket(s);
             s = INVALID_SOCKET; received = 0; generation = current_generation; polls = 0; rejected = 0; silent_told = 0; sent_nos = sent_addons = 0xff;
-            v2 = 1; v2_first = 0;
+            v2 = 1; v2_first = 0; heard = 0;
             AcquireSRWLockExclusive(&g_mods_lock);
             g_mods.count = 0; g_mods.response_at = 0;
             ReleaseSRWLockExclusive(&g_mods_lock);
             InterlockedExchange(&g_nos_server_ok, 0);
         }
-        if (!length || !predicted || now - predicted > 1000 || !g_ticket_ready || !g_r_wsasendto) { Sleep(100); continue; }
+        if (!length || !predicted || now - predicted > 1000 || !g_ticket_ready || !g_r_wsasendto) { heard = 0; Sleep(100); continue; }
         if (s == INVALID_SOCKET) {
             s = make_socket(*(const unsigned short *)address, SOCK_DGRAM, IPPROTO_UDP);
             if (s == INVALID_SOCKET) {
@@ -407,6 +409,8 @@ static DWORD WINAPI mods_worker(void *unused)
                     log_begin(); log_raw("mods: authenticated mod state received after "); log_dec((unsigned long)polls);
                     log_raw(server & MODS_SERVER_NOS_OK ? " polls (the server allows NOS here)\n" : " polls (the server keeps NOS off here)\n");
                 }
+                heard = GetTickCount64();
+                if (quiet_told) { quiet_told = 0; log_begin(); log_raw("mods: mod state replies again, polling at the normal rate\n"); }
             } else rejected++;
         }
         changed = nos != sent_nos || addons != sent_addons;
@@ -417,7 +421,12 @@ static DWORD WINAPI mods_worker(void *unused)
             unsigned k, m = mods_snapshot(others, now);
             for (k = 0; k < m && !busy; k++) busy = (others[k].nos & MODS_NOS_BURNING) != 0;
         }
-        gap = busy ? MODS_POLL_BUSY_MS : MODS_POLL_IDLE_MS;
+        if (!heard) heard = now;
+        if (side_quiet(now, heard) && !quiet_told) {
+            quiet_told = 1;
+            log_begin(); log_raw("mods: no valid mod state reply for 60 s, polling every 2 s until one comes\n");
+        }
+        gap = side_poll_gap(busy ? MODS_POLL_BUSY_MS : MODS_POLL_IDLE_MS, now, heard);
         if (changed ? now - last_send >= MODS_CHANGE_MS : now - last_send >= gap) {
             WSABUF b; DWORD sent = 0;
             if (v2 && !received && v2_first && now - v2_first >= MODS_V2_WAIT_MS) {

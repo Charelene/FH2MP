@@ -555,7 +555,7 @@ static int honk_local_horn(void)
 static DWORD WINAPI honk_worker(void *unused)
 {
     HMODULE ws=LoadLibraryW(L"ws2_32.dll");
-    SOCKET s=INVALID_SOCKET; ULONGLONG seq=0,received=0,generation=0,last_send=0,polls=0;
+    SOCKET s=INVALID_SOCKET; ULONGLONG seq=0,received=0,generation=0,last_send=0,polls=0,heard=0; int quiet_told=0;
     SOCKET (WSAAPI *make_socket)(int,int,int);
     int (WSAAPI *nonblocking)(SOCKET,long,u_long *);
     int (WSAAPI *receive)(SOCKET,char *,int,int,struct sockaddr *,int *);
@@ -591,12 +591,12 @@ static DWORD WINAPI honk_worker(void *unused)
         ReleaseSRWLockShared(&g_light_lock);
         if(generation!=current_generation) {
             if(s!=INVALID_SOCKET) close_socket(s);
-            s=INVALID_SOCKET; received=0; generation=current_generation; polls=0; rejected=0; silent_told=0; sent_horn=-2; v2=1;
+            s=INVALID_SOCKET; received=0; generation=current_generation; polls=0; rejected=0; silent_told=0; sent_horn=-2; v2=1; heard=0;
             AcquireSRWLockExclusive(&g_honk_lock);
             g_honk.count=0; g_honk.response_at=0;
             ReleaseSRWLockExclusive(&g_honk_lock);
         }
-        if(!length || !predicted || now-predicted>1000 || !g_ticket_ready || !g_r_wsasendto) {Sleep(100);continue;}
+        if(!length || !predicted || now-predicted>1000 || !g_ticket_ready || !g_r_wsasendto) {heard=0;Sleep(100);continue;}
         if(s==INVALID_SOCKET) {
             s=make_socket(*(const unsigned short *)address,SOCK_DGRAM,IPPROTO_UDP);
             if(s==INVALID_SOCKET) {
@@ -623,15 +623,22 @@ static DWORD WINAPI honk_worker(void *unused)
                 }
                 ReleaseSRWLockExclusive(&g_honk_lock);
                 if(first && received) {log_begin();log_raw("honk: authenticated horn list received after ");log_dec((unsigned long)polls);log_raw(" polls\n");}
+                heard=GetTickCount64();
+                if(quiet_told) {quiet_told=0;log_begin();log_raw("honk: horn list replies again, polling at the normal rate\n");}
             } else rejected++;
         }
-        /* a change goes out at once; otherwise a poll every 50 ms while a horn sounds (ours or theirs), every 100 ms else */
+        /* a change goes out at once; otherwise a poll every 50 ms while a horn sounds (ours or theirs), every 100 ms else, every 2 s once the server has
+         * not answered for 60 s (side_poll_rule.inc) */
         {
             int busy=horn>=0; ULONGLONG gap;
             AcquireSRWLockShared(&g_honk_lock);
             if(g_honk.count && now-g_honk.response_at<=HH_SNAPSHOT_MS) busy=1;
             ReleaseSRWLockShared(&g_honk_lock);
-            gap=busy?50:100;
+            if(!heard) heard=now;
+            if(side_quiet(now,heard) && !quiet_told) {
+                quiet_told=1;log_begin();log_raw("honk: no valid horn list reply for 60 s, polling every 2 s until one comes\n");
+            }
+            gap=side_poll_gap(busy?50:100,now,heard);
             if((horn!=sent_horn || press!=sent_press) ? now-last_send>=35 : now-last_send>=gap) {
                 WSABUF b; DWORD sent=0;
                 if(v2 && !received && polls>=HH_V2_TRIES) {

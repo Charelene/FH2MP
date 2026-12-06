@@ -84,6 +84,7 @@ lane_unit() {
     run "shim tune gate" shim/tests/test_tune_gate.sh
     run "shim travel xp guard" shim/tests/test_travelxp_guard.sh
     run "shim drivatar list guard" shim/tests/test_drivatar_list_guard.sh
+    run "shim side poll backoff" shim/tests/test_side_poll.sh
     run "shim oom guard" shim/tests/test_oom_guard.sh
     run "shim event fix" shim/tests/test_event_fix.sh
     run "shim model unload guard" shim/tests/test_model_unload.sh
