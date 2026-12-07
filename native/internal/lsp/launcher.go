@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -527,7 +528,7 @@ func (l *Launcher) Handle(r *Req, method, path string, h http.Header, body []byt
 			if !ok {
 				panic(p)
 			}
-			l.noteRefusal(method, path, ae)
+			l.noteRefusal(method, path, h, ae)
 			status, obj, ctype = ae.Status, pyjson.Obj{{K: "error", V: ae.Code}, {K: "message", V: ae.Message}}, "application/json"
 		}
 	}()
@@ -537,22 +538,41 @@ func (l *Launcher) Handle(r *Req, method, path string, h http.Header, body []byt
 		if !ok {
 			panic(err)
 		}
-		l.noteRefusal(method, path, ae)
+		l.noteRefusal(method, path, h, ae)
 		return ae.Status, pyjson.Obj{{K: "error", V: ae.Code}, {K: "message", V: ae.Message}}, "application/json"
 	}
 	return status, obj, ctype
 }
 
+// tokenTag: the first 8 hex digits of the SHA-256 of the request's token (Authorization: Bearer, or X-FH2MP-Token), "" without one. A refused token
+// has no player to name, so this tells one client's refusals from another's (prod 2026-12-03..05: a Guide retrying a dead token about 32 times a
+// second) without writing the token.
+func tokenTag(h http.Header) string {
+	t := bearer(h)
+	if t == "" {
+		t = strings.TrimSpace(h.Get("X-FH2MP-Token"))
+	}
+	if t == "" {
+		return ""
+	}
+	s := sha256.Sum256([]byte(t))
+	return fmt.Sprintf("%x", s[:4])
+}
+
 // noteRefusal: one line per refusal code, route and player (every 120 s), saying who, what and why. Policy refusals (401/403/426/429, 5xx) are WARN, the
-// player's own mistakes (400/404/409 ...) INFO. The client sees Message only; Detail (the compared values) is for this line.
-func (l *Launcher) noteRefusal(method, path string, e *auth.Error) {
+// player's own mistakes (400/404/409 ...) INFO. The client sees Message only; Detail (the compared values) is for this line. The line reads
+// "refused 401 invalid_token GET /v1/community tok=1a2b3c4d": no "<word>: " after the code, which the log scrubber would take for "token: <secret>"
+// (it turned "invalid_token: GET" into "invalid_<redacted>").
+func (l *Launcher) noteRefusal(method, path string, h http.Header, e *auth.Error) {
 	p, _, _ := strings.Cut(path, "?")
 	route := cut(idRe.ReplaceAllString(strings.TrimRight(p, "/"), "/N"), 80)
-	var who any
+	var who, tok any
 	if e.Xuid != 0 {
 		who = fmt.Sprintf("%#x", e.Xuid)
+	} else if t := tokenTag(h); t != "" {
+		tok = t
 	}
-	ok, skipped := l.rate.Allow([5]any{"refused", e.Status, e.Code, route, who}, refusalLogSecs)
+	ok, skipped := l.rate.Allow([6]any{"refused", e.Status, e.Code, route, who, tok}, refusalLogSecs)
 	if !ok {
 		return
 	}
@@ -563,7 +583,8 @@ func (l *Launcher) noteRefusal(method, path string, e *auth.Error) {
 	if e.Message != e.Code {
 		msg = e.Message
 	}
-	line := fmt.Sprintf("refused %d %s: %s %s ", e.Status, e.Code, method, route) + diag.KV(diag.KVP{K: "xuid", V: who}, diag.KVP{K: "detail", V: det}, diag.KVP{K: "message", V: msg})
+	line := fmt.Sprintf("refused %d %s %s %s ", e.Status, e.Code, method, route) +
+		diag.KV(diag.KVP{K: "xuid", V: who}, diag.KVP{K: "tok", V: tok}, diag.KVP{K: "detail", V: det}, diag.KVP{K: "message", V: msg})
 	if skipped > 0 {
 		line += fmt.Sprintf(" (and %d more in the last %.0f s)", skipped, refusalLogSecs)
 	}

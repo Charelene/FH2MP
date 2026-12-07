@@ -206,7 +206,8 @@ var (
 	// named, so the custom car's tune never reaches it. Off ("0"), the placeholder keeps the custom car's tune: a car pack car's tune on
 	// NUL_Car_00 can make its physics NaN, and every other client then throws while building its AI driver (game+0xf48fe0, #454-#456).
 	StandinStock     = envStr("FH2MP_STANDIN_STOCK", "1") != "0"
-	SpeedPolicy      = envStr("FH2MP_SPEED_POLICY", "kick")
+	SpeedPolicy      = envStr("FH2MP_SPEED_POLICY", "kick")  // SPEED, a car over the hard cap: kick, log or off
+	FlightPolicy     = envStr("FH2MP_FLIGHT_POLICY", "kick") // FLIGHT, a car climbing for seconds, apart from SPEED since 2026-12-06: kick, log or off
 	CarCapture       = os.Getenv("FH2MP_CAR_CAPTURE") != ""
 	CheaterPoolHours = envFloat("FH2MP_CHEATER_POOL_HOURS", 24)
 	EventLoadTimeout = envFloat("FH2MP_EVENT_LOAD_TIMEOUT", 30)

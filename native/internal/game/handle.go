@@ -198,7 +198,7 @@ loop:
 				}
 				w.Debugf("car", "%d car prediction #%d flags=%d%d id=%d rest=%d bits -> %d peer(s)%s", addr.Port, peer.CarsRelayed, a, b, cid, restBits, len(w.Others(peer)), ps)
 			}
-			if pos != nil && a == 0 && b == 0 && SpeedPolicy != "off" && !math.IsNaN(far) && !math.IsInf(far, 0) {
+			if pos != nil && a == 0 && b == 0 && (SpeedPolicy != "off" || FlightPolicy != "off") && !math.IsNaN(far) && !math.IsInf(far, 0) {
 				whole := restBits == netv2.CarPredictionBodyBits
 				var stamp *uint64
 				var scene *int64

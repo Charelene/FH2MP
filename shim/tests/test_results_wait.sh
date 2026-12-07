@@ -39,6 +39,32 @@ int main(void)
     in.part = 1; in.over_at = 700000;
     CHECK(rs_step(&st, &in, 700000 + 45000, &secs) == RS_OVER_SEEN && secs == 45);
 
+    /* the race over arrives, the player leaves the event, and is picked for the next one before its InRace 1: the old race over is not this event's,
+     * so no report however long the new event takes to start; the next race over reports as usual */
+    memset(&st, 0, sizeof st);
+    memset(&in, 0, sizeof in);
+    in.part = 1; in.in_race = 1; in.hooked = 1; in.host = 0; in.over_at = 1000; in.host_at = 1000; in.seq = 12;
+    CHECK(rs_step(&st, &in, 1000 + 20000, &secs) == RS_NONE);
+    in.part = 0; in.in_race = 0;                                       /* back in Free Roam */
+    CHECK(rs_step(&st, &in, 1000 + 33000, &secs) == RS_NONE);
+    in.part = 1;                                                       /* picked for the next event: InRace still 0, over_at still the old one */
+    CHECK(rs_step(&st, &in, 1000 + 60000, &secs) == RS_NONE);
+    CHECK(rs_step(&st, &in, 1000 + 200000, &secs) == RS_NONE);
+    in.in_race = 1;
+    CHECK(rs_step(&st, &in, 1000 + 300000, &secs) == RS_NONE);
+    in.host = 1; in.over_at = 0; in.host_at = 400000; in.seq = 13;      /* the next race starts */
+    CHECK(rs_step(&st, &in, 400000 + 1000, &secs) == RS_NONE);
+    in.host = 0; in.over_at = 600000; in.host_at = 600000; in.seq = 14; /* and ends: this race over is the event's own */
+    CHECK(rs_step(&st, &in, 600000 + 45000, &secs) == RS_OVER_SEEN && secs == 45);
+    /* the monitor's own path: it returns before rs_step while ParticipatingInRace is 0 and only calls rs_left */
+    memset(&st, 0, sizeof st);
+    in.over_at = 800000; in.host = 0;
+    rs_left(&st, in.over_at);
+    in.part = 1;
+    CHECK(rs_step(&st, &in, 800000 + 60000, &secs) == RS_NONE);
+    rs_left(&st, 0);                                                   /* no race over to remember: what is remembered stays */
+    CHECK(st.left_over == 800000);
+
     /* a race over that has not been seen: the car sitting still in a race the game believes is on */
     memset(&st, 0, sizeof st);
     memset(&in, 0, sizeof in);

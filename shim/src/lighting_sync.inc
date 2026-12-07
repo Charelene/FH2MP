@@ -3,6 +3,7 @@
  * Car memory is touched only inside native callbacks, never by the UDP worker.
  */
 #include "lighting_wire.h"
+#include "side_poll_rule.inc"
 typedef struct { unsigned word, owner; } light_car_key;
 typedef struct {
     void *car, *animation;
@@ -356,7 +357,7 @@ static DWORD WINAPI lighting_worker(void *unused)
     int (WSAAPI *option)(SOCKET,int,int,const char *,int);
     int (WSAAPI *close_socket)(SOCKET);
     u_long nb=1; int v6only=0;
-    ULONGLONG polls=0; unsigned rejected=0; int silent_told=0, socket_told=0, v2=1, v1_told=0;
+    ULONGLONG polls=0,heard=0,last_send=0; unsigned rejected=0; int silent_told=0, socket_told=0, v2=1, v1_told=0, quiet_told=0;
     (void)unused;
     if(!ws) {log_begin();log_raw("lighting: sync is off, ws2_32.dll could not be loaded (error ");log_dec(GetLastError());log_raw(")\n");return 0;}
     make_socket=(void *)GetProcAddress(ws,"socket"); nonblocking=(void *)GetProcAddress(ws,"ioctlsocket");
@@ -378,9 +379,9 @@ static DWORD WINAPI lighting_worker(void *unused)
         if(generation!=current_generation) {
             if(s!=INVALID_SOCKET) close_socket(s);
             s=INVALID_SOCKET; received=0; generation=current_generation;
-            polls=0; rejected=0; silent_told=0; v2=1;
+            polls=0; rejected=0; silent_told=0; v2=1; heard=0;
         }
-        if(!length || !sampled || !predicted || now-sampled>1000 || now-predicted>1000 || !g_ticket_ready || !g_r_wsasendto) {Sleep(100);continue;}
+        if(!length || !sampled || !predicted || now-sampled>1000 || now-predicted>1000 || !g_ticket_ready || !g_r_wsasendto) {heard=0;Sleep(100);continue;}
         if(s==INVALID_SOCKET) {
             s=make_socket(*(const unsigned short *)address,SOCK_DGRAM,IPPROTO_UDP);
             if(s==INVALID_SOCKET) {
@@ -408,6 +409,8 @@ static DWORD WINAPI lighting_worker(void *unused)
                 }
                 ReleaseSRWLockExclusive(&g_light_lock);
                 if(first && received) {log_begin();log_raw("lighting: authenticated world snapshot received after ");log_dec(polls);log_raw(" polls\n");}
+                heard=GetTickCount64();
+                if(quiet_told) {quiet_told=0;log_begin();log_raw("lighting: snapshot replies again, polling every 0.1 s\n");}
             } else rejected++;
         }
         if(v2 && !received && polls>=30) {
@@ -415,6 +418,12 @@ static DWORD WINAPI lighting_worker(void *unused)
             v2=0;
             if(!v1_told) {v1_told=1;log_begin();log_raw("lighting: the server does not answer v2 polls (open parts), using v1: lights are shared, doors and hoods are not\n");}
         }
+        if(!heard) heard=now;
+        if(side_quiet(now,heard)) {
+            if(!quiet_told) {quiet_told=1;log_begin();log_raw("lighting: no valid snapshot reply for 60 s, polling every 2 s until one comes\n");}
+            if(now-last_send<side_poll_gap(100,now,heard)) {Sleep(100);continue;}
+        }
+        last_send=now;
         if(v2) light_request2(packet,g_ticket_key,g_xuid,++seq,epoch,car,flags,doors);
         else light_request(packet,g_ticket_key,g_xuid,++seq,epoch,car,flags);
         {
@@ -429,7 +438,7 @@ static DWORD WINAPI lighting_worker(void *unused)
                 log_raw(" polls in 10 s, the server does not answer lighting polls (server without lighting, or UDP replies blocked); other players' lights stay as the game has them\n");
             }
             if(rejected) {
-                log_begin();log_raw("lighting: ");log_dec(rejected);log_raw(" reply datagram(s) refused in the last 10 s (not a valid, authentic, in-sequence snapshot for this session)\n");
+                log_begin();log_raw("lighting: ");log_dec(rejected);log_raw(" reply datagram(s) refused over the last 100 polls (not a valid, authentic, in-sequence snapshot for this session)\n");
                 rejected=0;
             }
         }
