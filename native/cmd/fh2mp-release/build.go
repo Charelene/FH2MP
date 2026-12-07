@@ -1,7 +1,8 @@
 package main
 
-// The release's own files: the launcher pin (release/launcher.json), the signed manifest (was release/make_manifest.py until 1.5.0, same
-// rules and bytes), the release key pair (was release/keygen.py) and the shim zip (was a python3 one-liner in release/build_shim_zip.sh).
+// The release's own files: the signed manifest (was release/make_manifest.py until 1.5.0, same rules and bytes), the release key pair (was
+// release/keygen.py) and the shim zip (was a python3 one-liner in release/build_shim_zip.sh). An FH2MP release names no launcher since
+// 1.5.5: Encore is released and updated on its own (Charelene/Encore-Launcher), and the server's minLauncher alone says which one plays.
 
 import (
 	"archive/zip"
@@ -25,179 +26,14 @@ import (
 	"unicode/utf8"
 )
 
-// What a 1.4.x FH2MP Launcher can be (launcher/fh2mp_launcher/updater.py launcher_flavour at v1.4.8), each with what it does with its file
-// (apply_launcher_update): the release has to hand each one a file it can use that way.
-var flavours = []string{"linux-appimage", "linux-deb", "windows-x64-installer", "windows-x64-portable"}
-
-// The exe a 1.4.x portable launcher is (its PyInstaller name): its updater copies the zip over its folder and starts that file again, so the
-// zip must hold it at its root.
-const portableExe = "fh2mp-launcher.exe"
-
 var (
 	nameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`) // updater._NAME_RE
 	sha256Re  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	versionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$`) // what the LSP's versionAtLeast reads (debug builds aside)
-	repoRe    = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	lineRe    = regexp.MustCompile(`^(\d+)\.(\d+)\.`)
+	versionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$`) // what the LSP's versionAtLeast reads (debug builds aside)
 )
 
-const maxAsset = 400 * 1024 * 1024 // updater.MAX_ASSET: a 1.4.x launcher refuses a larger file
-
-type pinAsset struct {
-	Name   string `json:"name"`
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
-}
-
-type launcherPin struct {
-	Version     string `json:"version"`
-	MinLauncher string `json:"minLauncher"`
-	// The FH2 Mod Platform that launcher installs (Encore's pins.rs PLATFORM): the shim must not declare a newer one (platformDeclared).
-	Platform string              `json:"platform"`
-	Repo     string              `json:"repo"`
-	Tag      string              `json:"tag"`
-	Assets   map[string]pinAsset `json:"assets"`
-}
-
-func (p *launcherPin) names() []string {
-	var out []string
-	for _, f := range flavours {
-		if a, ok := p.Assets[f]; ok {
-			out = append(out, a.Name)
-		}
-	}
-	return out
-}
-
-func (p *launcherPin) keys() []string {
-	var out []string
-	for _, f := range flavours {
-		if _, ok := p.Assets[f]; ok {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-// readPin reads release/launcher.json: every field filled in, every flavour a known one with a file a 1.4.x launcher accepts by name and size,
-// and a minLauncher the pinned launcher itself meets.
-func readPin(dir string) (*launcherPin, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, "release", "launcher.json"))
-	if err != nil {
-		return nil, fmt.Errorf("the launcher pin: %v", err)
-	}
-	var p launcherPin
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, fmt.Errorf("release/launcher.json is not readable: %v", err)
-	}
-	if !versionRe.MatchString(p.Version) || !versionRe.MatchString(p.MinLauncher) {
-		return nil, fmt.Errorf("release/launcher.json: version %q and minLauncher %q must be X.Y.Z or X.Y.Z-rcN", p.Version, p.MinLauncher)
-	}
-	if vkey(p.MinLauncher) > vkey(p.Version) {
-		return nil, fmt.Errorf("release/launcher.json: minLauncher %s is above the launcher it names (%s), which would then be refused itself", p.MinLauncher, p.Version)
-	}
-	if !versionRe.MatchString(p.Platform) {
-		return nil, fmt.Errorf("release/launcher.json: platform %q must be X.Y.Z: the FH2 Mod Platform launcher %s installs (Encore's pins.rs PLATFORM)", p.Platform, p.Version)
-	}
-	declared, err := platformDeclared(dir)
-	if err != nil {
-		return nil, err
-	}
-	if vkey(declared) > vkey(p.Platform) {
-		return nil, fmt.Errorf("third_party/fh2-mod-platform/VERSION is %s, newer than the FH2 Mod Platform %s that launcher %s installs (release/launcher.json platform): "+
-			"the shim declares it, so every player would be told \"Old FH2 Mod Platform: reinstall FH2MP\" while the launcher keeps putting %s back. "+
-			"Move it only with a launcher pin whose platform is that new", declared, p.Platform, p.Version, p.Platform)
-	}
-	if !repoRe.MatchString(p.Repo) || !tagRe.MatchString(p.Tag) || !strings.HasPrefix(p.Tag, "v") {
-		return nil, fmt.Errorf("release/launcher.json: repo %q and tag %q must name a GitHub repository and a vX.Y.Z tag", p.Repo, p.Tag)
-	}
-	if len(p.Assets) == 0 {
-		return nil, errors.New("release/launcher.json names no launcher file")
-	}
-	known := map[string]bool{}
-	for _, f := range flavours {
-		known[f] = true
-	}
-	seen := map[string]string{}
-	for k, a := range p.Assets {
-		if !known[k] {
-			return nil, fmt.Errorf("release/launcher.json: %q is not a flavour a 1.4.x launcher asks for (%s)", k, strings.Join(flavours, ", "))
-		}
-		if !nameRe.MatchString(a.Name) {
-			return nil, fmt.Errorf("release/launcher.json: %s's file name %q is not one a 1.4.x launcher downloads", k, a.Name)
-		}
-		if other, dup := seen[a.Name]; dup {
-			return nil, fmt.Errorf("release/launcher.json: %s and %s name the same file %s", other, k, a.Name)
-		}
-		seen[a.Name] = k
-		if !sha256Re.MatchString(a.SHA256) || a.Size <= 0 {
-			return nil, fmt.Errorf("release/launcher.json: %s (%s) has no SHA-256 and size yet: pin the file Encore's release %s published", k, a.Name, p.Tag)
-		}
-		if a.Size > maxAsset {
-			return nil, fmt.Errorf("release/launcher.json: %s (%s) is %d bytes, more than a 1.4.x launcher downloads (%d)", k, a.Name, a.Size, maxAsset)
-		}
-	}
-	return &p, nil
-}
-
-// platformDeclared: the FH2 Mod Platform version the shim declares to the platform (shim/build.sh passes third_party/fh2-mod-platform/VERSION
-// as FH2MOD_PLATFORM_VERSION into FH2ModInfo.platform_version). The platform puts "Old FH2 Mod Platform: reinstall FH2MP" on the title
-// screen when the installed one is older (fh2mod.h register_mod).
-func platformDeclared(dir string) (string, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, "third_party", "fh2-mod-platform", "VERSION"))
-	if err != nil {
-		return "", fmt.Errorf("the platform version the shim declares: %v", err)
-	}
-	v := strings.TrimSpace(string(raw))
-	if !versionRe.MatchString(v) {
-		return "", fmt.Errorf("third_party/fh2-mod-platform/VERSION %q is not X.Y.Z", v)
-	}
-	return v, nil
-}
-
-// launcherPinCmd: fh2mp-release launcher-pin check|version|min|platform|repo|tag|names|flavours [--root DIR]
-func launcherPinCmd(dir, what string) (string, error) {
-	p, err := readPin(dir)
-	if err != nil {
-		return "", err
-	}
-	switch what {
-	case "check":
-		return fmt.Sprintf("launcher pin ok: %s from %s %s, minLauncher %s, platform %s; %s", p.Version, p.Repo, p.Tag, p.MinLauncher, p.Platform,
-			strings.Join(p.keys(), ", ")), nil
-	case "version":
-		return p.Version, nil
-	case "min":
-		return p.MinLauncher, nil
-	case "platform":
-		return p.Platform, nil
-	case "repo":
-		return p.Repo, nil
-	case "tag":
-		return p.Tag, nil
-	case "names":
-		return strings.Join(p.names(), " "), nil
-	case "flavours":
-		return strings.Join(p.keys(), " "), nil
-	}
-	return "", usageError("usage: fh2mp-release launcher-pin check|version|min|platform|repo|tag|names|flavours [--root DIR]")
-}
-
-// vkey orders X.Y.Z and X.Y.Z-rcN (a release candidate before its release), as updater.vkey and the LSP's versionAtLeast do.
-func vkey(v string) string {
-	m := verKeyRe.FindStringSubmatch(v)
-	if m == nil {
-		return ""
-	}
-	n := func(s string) int { i, _ := strconv.Atoi(s); return i }
-	stable, rc := 1, 0
-	if m[4] != "" {
-		stable, rc = 0, n(m[4])
-	}
-	return fmt.Sprintf("%09d.%09d.%09d.%d.%09d", n(m[1]), n(m[2]), n(m[3]), stable, rc)
-}
-
-var verKeyRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?$`)
+const maxAsset = 400 * 1024 * 1024 // updater.MAX_ASSET: a launcher refuses a larger file
 
 // fileEntry: {name, sha256, size} of a file, as the manifest lists it.
 func fileEntry(p string) (map[string]any, error) {
@@ -294,48 +130,6 @@ func utf16le(s string) []byte {
 	return b
 }
 
-// checkLauncherFile: the file can do what the 1.4.x launcher of that flavour does with it (updater.apply_launcher_update).
-func checkLauncherFile(flavour, p string) error {
-	head := make([]byte, 16)
-	f, err := os.Open(p)
-	if err != nil {
-		return err
-	}
-	_, err = io.ReadFull(f, head)
-	f.Close()
-	if err != nil {
-		return fmt.Errorf("%s: %v", p, err)
-	}
-	switch flavour {
-	case "windows-x64-installer": // started as an installer with /SILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS
-		if !bytes.HasPrefix(head, []byte("MZ")) {
-			return fmt.Errorf("%s (windows-x64-installer) is not a Windows program", filepath.Base(p))
-		}
-	case "linux-appimage": // copied over $APPIMAGE and started from there
-		if !bytes.HasPrefix(head, []byte("\x7fELF")) || !bytes.Equal(head[8:11], []byte("AI\x02")) {
-			return fmt.Errorf("%s (linux-appimage) is not a type 2 AppImage", filepath.Base(p))
-		}
-	case "linux-deb": // pkexec apt-get install -y <file>
-		if !bytes.HasPrefix(head, []byte("!<arch>\ndebian")) {
-			return fmt.Errorf("%s (linux-deb) is not a Debian package", filepath.Base(p))
-		}
-	case "windows-x64-portable": // unpacked over the portable folder, then <folder>\fh2mp-launcher.exe is started
-		z, err := zip.OpenReader(p)
-		if err != nil {
-			return fmt.Errorf("%s (windows-x64-portable) is not a zip: %v", filepath.Base(p), err)
-		}
-		defer z.Close()
-		for _, m := range z.File {
-			n := strings.ReplaceAll(m.Name, `\`, "/")
-			if strings.EqualFold(n, portableExe) {
-				return nil
-			}
-		}
-		return fmt.Errorf("%s (windows-x64-portable) has no %s at its root: a 1.4.x portable launcher would start its old exe again", filepath.Base(p), portableExe)
-	}
-	return nil
-}
-
 // carried: the signed manifest of release v<ver> in carryDir/v<ver>/, checked with pub (make_manifest.py carried).
 func carried(carryDir, ver string, pub ed25519.PublicKey) (map[string]any, error) {
 	d := filepath.Join(carryDir, "v"+ver)
@@ -402,11 +196,12 @@ func signingKey(file, dir string) (ed25519.PrivateKey, error) {
 }
 
 type buildArgs struct {
-	tag, dist, shimVersion, kind, carryDir, minLauncher, notes, key, root string
+	tag, dist, shimVersion, kind, carryDir, notes, key, root string
 }
 
 // manifestBuild writes manifest.json and manifest.json.sig into the release folder: the shim built for this tag (or carried from its own
-// release), the launcher pinned in release/launcher.json, each file checked; the signature is Ed25519 over the exact bytes of manifest.json.
+// release), its file checked; the signature is Ed25519 over the exact bytes of manifest.json. The manifest names no launcher and no
+// minLauncher: Encore takes the higher of the manifest's and the server's minLauncher, so the server's (/etc/fh2mp/prod-launcher.json) rules.
 func manifestBuild(a buildArgs) (string, error) {
 	if !regexp.MustCompile(`^v[0-9][0-9A-Za-z.+-]*$`).MatchString(a.tag) || !tagRe.MatchString(a.tag) {
 		return "", errors.New("tag must look like v1.0.0")
@@ -452,34 +247,11 @@ func manifestBuild(a buildArgs) (string, error) {
 		shim = s
 	}
 
-	pin, err := readPin(a.root)
-	if err != nil {
-		return "", err
-	}
-	assets := map[string]any{}
-	for _, k := range pin.keys() {
-		e := pin.Assets[k]
-		if err := sameFile(a.dist, e.Name, e.SHA256, e.Size, "launcher pin (release/launcher.json "+k+")"); err != nil {
-			return "", err
-		}
-		if err := checkLauncherFile(k, filepath.Join(a.dist, e.Name)); err != nil {
-			return "", err
-		}
-		assets[k] = map[string]any{"name": e.Name, "sha256": e.SHA256, "size": e.Size}
-	}
-	minLauncher := a.minLauncher
-	if minLauncher == "" {
-		minLauncher = pin.MinLauncher
-	}
-	if !versionRe.MatchString(minLauncher) || vkey(minLauncher) > vkey(pin.Version) {
-		return "", fmt.Errorf("minLauncher %q must be a version no higher than the launcher this manifest names (%s)", minLauncher, pin.Version)
-	}
 	line := ""
 	if m := lineRe.FindStringSubmatch(ver); m != nil {
 		line = m[1] + "." + m[2]
 	}
-	m := map[string]any{"schema": 1, "tag": a.tag, "version": ver, "line": line, "kind": a.kind, "minLauncher": minLauncher, "notes": a.notes,
-		"shim": shim, "launcher": map[string]any{"version": pin.Version, "assets": assets}}
+	m := map[string]any{"schema": 1, "tag": a.tag, "version": ver, "line": line, "kind": a.kind, "notes": a.notes, "shim": shim}
 	raw, err := pyJSON(m)
 	if err != nil {
 		return "", err
@@ -495,19 +267,18 @@ func manifestBuild(a buildArgs) (string, error) {
 	if shimVer != ver {
 		how = " carried"
 	}
-	return fmt.Sprintf("manifest for %s (%s): shim %s%s, launcher %s from %s %s with %d package(s): %s; minLauncher %s", a.tag, a.kind, shimVer, how,
-		pin.Version, pin.Repo, pin.Tag, len(assets), strings.Join(pin.keys(), ", "), minLauncher), nil
+	return fmt.Sprintf("manifest for %s (%s): shim %s%s", a.tag, a.kind, shimVer, how), nil
 }
 
 func parseBuildArgs(args []string, root string) (buildArgs, error) {
 	a := buildArgs{root: root}
 	fields := map[string]*string{"--tag": &a.tag, "--dist": &a.dist, "--shim-version": &a.shimVersion, "--kind": &a.kind, "--carry-dir": &a.carryDir,
-		"--min-launcher": &a.minLauncher, "--notes": &a.notes, "--key": &a.key}
+		"--notes": &a.notes, "--key": &a.key}
 	for i := 0; i < len(args); i++ {
 		p, ok := fields[args[i]]
 		if !ok || i+1 >= len(args) {
 			return a, usageError("usage: fh2mp-release manifest-build --tag vX.Y.Z --dist DIR --kind release|hotfix|rollback [--shim-version V] " +
-				"[--carry-dir DIR] [--min-launcher V] [--notes TEXT] [--key FILE] [--root DIR]")
+				"[--carry-dir DIR] [--notes TEXT] [--key FILE] [--root DIR]")
 		}
 		*p = args[i+1]
 		i++

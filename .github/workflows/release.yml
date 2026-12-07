@@ -1,9 +1,9 @@
 name: release
 
-# Push a tag like v1.5.0 to build the shim and publish a GitHub release: the shim zip (fh2-mods/FH2MP.dll, signed), the launcher's files
-# and the signed manifest launchers update from. Since 1.5.0 the launcher is Encore: it is not built here, its files are taken from Encore's
-# own release as release/launcher.json pins them (repository, tag, file names, SHA-256 and sizes) and published again with this release,
-# because a 1.4.x FH2MP Launcher downloads its update from the manifest's own tag. The Guide (FH2MPGuide.dll) is Encore's too.
+# Push a tag like v1.5.0 to build the shim and publish a GitHub release: the shim zip (fh2-mods/FH2MP.dll, signed) and the signed manifest
+# launchers update from. The launcher is Encore, released and updated on its own (Charelene/Encore-Launcher): since 1.5.5 a release names
+# no launcher and carries none of its files (up to 1.5.4 release/launcher.json pinned one and its files were published again here), and the
+# server's minLauncher says which one plays. The Guide (FH2MPGuide.dll) is Encore's too.
 # A tag whose shim/VERSION is another version (release/versions.sh) carries that shim: its signed manifest entry and zip are copied from the
 # release of its version, so the new release holds every file its manifest names.
 # Secrets: RELEASE_SIGNING_KEY = base64 Ed25519 seed (native/cmd/fh2mp-release keygen; its public half is release/release-key.pub, which
@@ -23,7 +23,6 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       shim: ${{ steps.versions.outputs.shim }}
-      launcher: ${{ steps.versions.outputs.launcher }}
       build_shim: ${{ steps.versions.outputs.build_shim }}
       kind: ${{ steps.versions.outputs.kind }}
     steps:
@@ -33,10 +32,6 @@ jobs:
         run: |
           if [ "${GITHUB_EVENT_NAME}" = "push" ]; then set -- --tag "$GITHUB_REF_NAME"; else set --; fi
           release/versions.sh "$@" --github-output "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with: { go-version-file: native/go.mod, cache: false }
-      # the launcher pin is complete (every file with its SHA-256 and size) before anything is built
-      - run: . release/reltool.sh && reltool launcher-pin check
       # The same checks and image as ci.yml (release/ci.sh); publish.sh only tags commits whose ci.yml run passed, so this is the last word,
       # not the first.
       - uses: ./.github/actions/ci-image
@@ -124,15 +119,6 @@ jobs:
           mkdir -p dist "carry/v$SHIM"
           gh release download "v$SHIM" -p manifest.json -p manifest.json.sig -D "carry/v$SHIM" --clobber
           gh release download "v$SHIM" -p "fh2mp-shim-$SHIM.zip" -D dist
-      # Encore's files, from its release as release/launcher.json names them; manifest-build checks each against the pin's SHA-256 and size
-      - name: download the launcher (Encore)
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          . release/reltool.sh
-          repo=$(reltool launcher-pin repo); tag=$(reltool launcher-pin tag)
-          mkdir -p dist
-          for name in $(reltool launcher-pin names); do gh release download "$tag" -R "$repo" -p "$name" -D dist; done
-          ls -l dist
       - name: sign the manifest
         env:
           FH2MP_RELEASE_KEY: "${{ secrets.RELEASE_SIGNING_KEY }}"

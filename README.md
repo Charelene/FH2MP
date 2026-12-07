@@ -132,11 +132,11 @@ server and compare every datagram and log line (`native/testdata`, frozen since 
 their own scratch databases on the PostgreSQL named by `FH2MP_TEST_PG_ADMIN_DSN` (an account that may create databases).
 
 **Release.** `release/publish.sh vX.Y.Z[-rcN]` checks that the tag and `shim/VERSION` agree, scans for personal paths, pushes, waits for
-the commit's checks and tags. The workflow in `.github/workflows/release.yml` then builds and signs the shim, takes Encore's files named
-in `release/launcher.json` from Encore's release (each checked against its SHA-256 and size), builds and signs `manifest.json` with
-`native/cmd/fh2mp-release` and the Ed25519 key in the `RELEASE_SIGNING_KEY` secret (its public half is `release/release-key.pub`, which
+the commit's checks and tags. The workflow in `.github/workflows/release.yml` then builds and signs the shim, builds and signs
+`manifest.json` with `native/cmd/fh2mp-release` and the Ed25519 key in the `RELEASE_SIGNING_KEY` secret (its public half is `release/release-key.pub`, which
 Encore and the 1.4.x launchers embed) and publishes the GitHub release, using `release/notes/<tag>.md` as the description when that file
-exists. `fh2mp-release keygen <file>` makes a signing key.
+exists. `fh2mp-release keygen <file>` makes a signing key. A release names no launcher (since 1.5.5): Encore is released and updated
+from its own repository (Charelene/Encore-Launcher), and the server's minLauncher says which Encore plays.
 
 ## Supported setups
 
