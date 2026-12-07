@@ -50,11 +50,13 @@ type pinAsset struct {
 }
 
 type launcherPin struct {
-	Version     string              `json:"version"`
-	MinLauncher string              `json:"minLauncher"`
-	Repo        string              `json:"repo"`
-	Tag         string              `json:"tag"`
-	Assets      map[string]pinAsset `json:"assets"`
+	Version     string `json:"version"`
+	MinLauncher string `json:"minLauncher"`
+	// The FH2 Mod Platform that launcher installs (Encore's pins.rs PLATFORM): the shim must not declare a newer one (platformDeclared).
+	Platform string              `json:"platform"`
+	Repo     string              `json:"repo"`
+	Tag      string              `json:"tag"`
+	Assets   map[string]pinAsset `json:"assets"`
 }
 
 func (p *launcherPin) names() []string {
@@ -94,6 +96,18 @@ func readPin(dir string) (*launcherPin, error) {
 	if vkey(p.MinLauncher) > vkey(p.Version) {
 		return nil, fmt.Errorf("release/launcher.json: minLauncher %s is above the launcher it names (%s), which would then be refused itself", p.MinLauncher, p.Version)
 	}
+	if !versionRe.MatchString(p.Platform) {
+		return nil, fmt.Errorf("release/launcher.json: platform %q must be X.Y.Z: the FH2 Mod Platform launcher %s installs (Encore's pins.rs PLATFORM)", p.Platform, p.Version)
+	}
+	declared, err := platformDeclared(dir)
+	if err != nil {
+		return nil, err
+	}
+	if vkey(declared) > vkey(p.Platform) {
+		return nil, fmt.Errorf("third_party/fh2-mod-platform/VERSION is %s, newer than the FH2 Mod Platform %s that launcher %s installs (release/launcher.json platform): "+
+			"the shim declares it, so every player would be told \"Old FH2 Mod Platform: reinstall FH2MP\" while the launcher keeps putting %s back. "+
+			"Move it only with a launcher pin whose platform is that new", declared, p.Platform, p.Version, p.Platform)
+	}
 	if !repoRe.MatchString(p.Repo) || !tagRe.MatchString(p.Tag) || !strings.HasPrefix(p.Tag, "v") {
 		return nil, fmt.Errorf("release/launcher.json: repo %q and tag %q must name a GitHub repository and a vX.Y.Z tag", p.Repo, p.Tag)
 	}
@@ -126,7 +140,22 @@ func readPin(dir string) (*launcherPin, error) {
 	return &p, nil
 }
 
-// launcherPinCmd: fh2mp-release launcher-pin check|version|min|repo|tag|names|flavours [--root DIR]
+// platformDeclared: the FH2 Mod Platform version the shim declares to the platform (shim/build.sh passes third_party/fh2-mod-platform/VERSION
+// as FH2MOD_PLATFORM_VERSION into FH2ModInfo.platform_version). The platform puts "Old FH2 Mod Platform: reinstall FH2MP" on the title
+// screen when the installed one is older (fh2mod.h register_mod).
+func platformDeclared(dir string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "third_party", "fh2-mod-platform", "VERSION"))
+	if err != nil {
+		return "", fmt.Errorf("the platform version the shim declares: %v", err)
+	}
+	v := strings.TrimSpace(string(raw))
+	if !versionRe.MatchString(v) {
+		return "", fmt.Errorf("third_party/fh2-mod-platform/VERSION %q is not X.Y.Z", v)
+	}
+	return v, nil
+}
+
+// launcherPinCmd: fh2mp-release launcher-pin check|version|min|platform|repo|tag|names|flavours [--root DIR]
 func launcherPinCmd(dir, what string) (string, error) {
 	p, err := readPin(dir)
 	if err != nil {
@@ -134,11 +163,14 @@ func launcherPinCmd(dir, what string) (string, error) {
 	}
 	switch what {
 	case "check":
-		return fmt.Sprintf("launcher pin ok: %s from %s %s, minLauncher %s; %s", p.Version, p.Repo, p.Tag, p.MinLauncher, strings.Join(p.keys(), ", ")), nil
+		return fmt.Sprintf("launcher pin ok: %s from %s %s, minLauncher %s, platform %s; %s", p.Version, p.Repo, p.Tag, p.MinLauncher, p.Platform,
+			strings.Join(p.keys(), ", ")), nil
 	case "version":
 		return p.Version, nil
 	case "min":
 		return p.MinLauncher, nil
+	case "platform":
+		return p.Platform, nil
 	case "repo":
 		return p.Repo, nil
 	case "tag":
@@ -148,7 +180,7 @@ func launcherPinCmd(dir, what string) (string, error) {
 	case "flavours":
 		return strings.Join(p.keys(), " "), nil
 	}
-	return "", usageError("usage: fh2mp-release launcher-pin check|version|min|repo|tag|names|flavours [--root DIR]")
+	return "", usageError("usage: fh2mp-release launcher-pin check|version|min|platform|repo|tag|names|flavours [--root DIR]")
 }
 
 // vkey orders X.Y.Z and X.Y.Z-rcN (a release candidate before its release), as updater.vkey and the LSP's versionAtLeast do.
