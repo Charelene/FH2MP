@@ -107,6 +107,7 @@ func newTree(t *testing.T, ver string, dll []byte, portable []byte) tree {
 	pub, prv, _ := ed25519.GenerateKey(rand.Reader)
 	tr := tree{root: t.TempDir(), dist: t.TempDir(), pub: pub, seed: base64.StdEncoding.EncodeToString(prv.Seed())}
 	put(t, filepath.Join(tr.root, "release", "release-key.pub"), []byte(base64.StdEncoding.EncodeToString(pub)+"\n"))
+	put(t, filepath.Join(tr.root, "third_party", "fh2-mod-platform", "VERSION"), []byte("2.9.1\n"))
 	if dll == nil {
 		dll = []byte("MZ...FH2MP-SHIM-VERSION:" + ver + ":END...")
 	}
@@ -134,7 +135,8 @@ func (tr tree) pin(t *testing.T, minLauncher string, assets map[string]string) {
 		}
 		out[k] = map[string]any{"name": n, "sha256": digest(b), "size": len(b)}
 	}
-	raw, _ := json.Marshal(map[string]any{"version": "2.1.0", "minLauncher": minLauncher, "repo": "Charelene/Encore", "tag": "v2.1.0", "assets": out})
+	raw, _ := json.Marshal(map[string]any{"version": "2.1.0", "minLauncher": minLauncher, "platform": "2.9.1", "repo": "Charelene/Encore", "tag": "v2.1.0",
+		"assets": out})
 	put(t, filepath.Join(tr.root, "release", "launcher.json"), raw)
 }
 
@@ -256,12 +258,31 @@ func TestManifestBuildRefuses(t *testing.T) {
 	check("--min-launcher above the launcher", tr, "no higher than the launcher", "--tag", "v1.5.0", "--kind", "release", "--min-launcher", "2.1.1")
 
 	tr = newTree(t, "1.5.0", nil, nil)
-	put(t, filepath.Join(tr.root, "release", "launcher.json"), []byte(`{"version": "2.1.0", "minLauncher": "2.1.0", "repo": "Charelene/Encore",
-		"tag": "v2.1.0", "assets": {"windows-x64-installer": {"name": "EncoreSetup-2.1.0.exe", "sha256": "", "size": 0}}}`))
+	put(t, filepath.Join(tr.root, "release", "launcher.json"), []byte(`{"version": "2.1.0", "minLauncher": "2.1.0", "platform": "2.9.1",
+		"repo": "Charelene/Encore", "tag": "v2.1.0", "assets": {"windows-x64-installer": {"name": "EncoreSetup-2.1.0.exe", "sha256": "", "size": 0}}}`))
 	check("a pin without hashes", tr, "has no SHA-256 and size yet")
-	put(t, filepath.Join(tr.root, "release", "launcher.json"), []byte(`{"version": "2.1.0", "minLauncher": "2.1.0", "repo": "Charelene/Encore",
-		"tag": "v2.1.0", "assets": {"macos": {"name": "Encore.dmg", "sha256": "`+sha("a")+`", "size": 5}}}`))
+	put(t, filepath.Join(tr.root, "release", "launcher.json"), []byte(`{"version": "2.1.0", "minLauncher": "2.1.0", "platform": "2.9.1",
+		"repo": "Charelene/Encore", "tag": "v2.1.0", "assets": {"macos": {"name": "Encore.dmg", "sha256": "`+sha("a")+`", "size": 5}}}`))
 	check("a flavour no launcher asks for", tr, "is not a flavour a 1.4.x launcher asks for")
+
+	// v1.5.3: the shim declared platform 2.9.2 while the launcher it pinned (Encore 2.1.6) installs 2.9.1, so every player saw
+	// "Old FH2 Mod Platform: reinstall FH2MP" and the launcher put 2.9.1 back on each repair
+	tr = newTree(t, "1.5.0", nil, nil)
+	put(t, filepath.Join(tr.root, "third_party", "fh2-mod-platform", "VERSION"), []byte("2.9.2\n"))
+	check("a shim that declares a newer platform than the launcher installs", tr,
+		"third_party/fh2-mod-platform/VERSION is 2.9.2, newer than the FH2 Mod Platform 2.9.1 that launcher 2.1.0 installs")
+	put(t, filepath.Join(tr.root, "third_party", "fh2-mod-platform", "VERSION"), []byte("2.9.0\n"))
+	if _, err := tr.build(t, "--tag", "v1.5.0", "--kind", "release"); err != nil {
+		t.Fatalf("a shim that declares an older platform than the launcher installs: %v", err)
+	}
+	put(t, filepath.Join(tr.root, "release", "launcher.json"), []byte(`{"version": "2.1.0", "minLauncher": "2.1.0", "repo": "Charelene/Encore",
+		"tag": "v2.1.0", "assets": {"windows-x64-installer": {"name": "EncoreSetup-2.1.0.exe", "sha256": "`+sha("a")+`", "size": 5}}}`))
+	check("a pin without the launcher's platform", tr, `platform "" must be X.Y.Z`)
+	tr = newTree(t, "1.5.0", nil, nil)
+	if err := os.Remove(filepath.Join(tr.root, "third_party", "fh2-mod-platform", "VERSION")); err != nil {
+		t.Fatal(err)
+	}
+	check("no declared platform", tr, "the platform version the shim declares")
 
 	tr = newTree(t, "1.5.0", nil, nil)
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
@@ -275,9 +296,10 @@ func TestLauncherPinCommand(t *testing.T) {
 	tr := newTree(t, "1.5.0", nil, nil)
 	tr.pin(t, "2.1.0", map[string]string{"windows-x64-installer": "EncoreSetup-2.1.0.exe", "linux-appimage": "Encore-2.1.0-x86_64.AppImage"})
 	for what, want := range map[string]string{
-		"check":    "launcher pin ok: 2.1.0 from Charelene/Encore v2.1.0, minLauncher 2.1.0; linux-appimage, windows-x64-installer",
+		"check":    "launcher pin ok: 2.1.0 from Charelene/Encore v2.1.0, minLauncher 2.1.0, platform 2.9.1; linux-appimage, windows-x64-installer",
 		"version":  "2.1.0",
 		"min":      "2.1.0",
+		"platform": "2.9.1",
 		"repo":     "Charelene/Encore",
 		"tag":      "v2.1.0",
 		"names":    "Encore-2.1.0-x86_64.AppImage EncoreSetup-2.1.0.exe",

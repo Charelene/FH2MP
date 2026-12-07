@@ -13,7 +13,7 @@ What is here:
 |---|---|
 | `fh2mod.h` | The platform's API header from official release v2.9.2 (API 11; byte-identical to v2.9.1's). The shim and the Guide compile against it. |
 | `LICENSE` | The platform's MIT licence. It applies to `fh2mod.h` (and to the platform DLL, which FH2MP does not ship). |
-| `VERSION` | The platform release FH2MP is built and tested against. |
+| `VERSION` | The platform release FH2MP is built and tested against, which the shim declares to the platform (`FH2ModInfo.platform_version`). The platform tells the player "Old FH2 Mod Platform: reinstall FH2MP" when the installed one is older, so this is never newer than the platform the pinned launcher installs (`platform` in `release/launcher.json`; the release tool checks it). |
 
 The DLL itself is not in this repository or in FH2MP's releases: the launcher (Encore since 1.5.0) downloads the author's release zip
 (encore-fh2 `pins.rs` `PLATFORM`, pinned by the zip's and the DLL's SHA-256; `launcher/fh2mp_launcher/upstream.py` up to 1.4.8) when the
@@ -21,5 +21,6 @@ Azimuth folder has no platform or an older one, and keeps the release's `LICENSE
 The platform includes [MinHook](https://github.com/TsudaKageyu/minhook) (BSD 2-Clause, Tsuda Kageyu) and [SQLite](https://sqlite.org)
 (public domain).
 
-To move to a newer platform: copy its `include/fh2mod.h` and `LICENSE` here and update `VERSION`; Encore's pin (encore-fh2 `pins.rs`
-`PLATFORM`) moves with it.
+To move to a newer platform: copy its `include/fh2mod.h` and `LICENSE` here and update `VERSION`, in the same release that pins the
+Encore whose `pins.rs` `PLATFORM` installs it (`release/launcher.json`, with that `platform`). v1.5.3 declared 2.9.2 while still pinning
+Encore 2.1.6, which installs 2.9.1, so every repair put 2.9.1 back under the game's notice to reinstall FH2MP.

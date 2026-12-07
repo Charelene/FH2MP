@@ -163,6 +163,8 @@ lane_go() {   # the servers (native/): format, vet, tests. The tests that need t
     command -v go >/dev/null 2>&1 || { echo "go lane: go is not installed" >&2; failed=1; return; }
     run "go fmt" sh -c 'cd native && test -z "$(gofmt -l .)"'
     run "go vet" sh -c 'cd native && go vet ./...'
+    # the launcher pin as release.yml reads it, and the platform the shim declares against the one that launcher installs
+    run "launcher pin" sh -c 'cd native && go run ./cmd/fh2mp-release launcher-pin check --root ..'
     if pg_start; then
         run "go test" sh -c 'cd native && go test ./...'
         pg_stop
