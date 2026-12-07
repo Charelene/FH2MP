@@ -1,21 +1,20 @@
 #!/usr/bin/env bash
-# The component versions of a release, from shim/VERSION and release/launcher.json, checked against the tag.
+# The shim version of a release, from shim/VERSION, checked against the tag.
 #
 #   release/versions.sh --tag v1.5.1 [--full] [--github-output FILE]
 #   release/versions.sh                      (no tag: a test build of the shim)
 #
 # The shim is built at the tag's version when shim/VERSION equals the tag; otherwise it keeps the version of the release it was built in
 # and is carried: fh2mp-release manifest-build --carry-dir copies its signed manifest entry, and the release workflow its zip, from that
-# release (a launcher-only release; setting shim/VERSION back to an earlier release's version withdraws a shim hotfix the same way).
-# The launcher is never built here since 1.5.0: it is Encore, pinned by version and file in release/launcher.json and taken from Encore's
-# release (build_launcher is always false); its version is Encore's own, on no FH2MP line.
+# release (setting shim/VERSION back to an earlier release's version withdraws a shim hotfix the same way).
+# A release names no launcher since 1.5.5: Encore is released and updated on its own (Charelene/Encore-Launcher), and the server's
+# minLauncher says which one plays. Up to 1.5.4 release/launcher.json pinned it and this printed launcher= and build_launcher=.
 #
 # Rules: the tag is vX.Y.Z or vX.Y.Z-rcN; a carried shim is of the tag's X.Y line, not above it, and a stable X.Y.Z as the tag is; --full
-# (release/publish.sh for ops/ship.sh) requires the shim to equal the tag; the launcher pin's version is X.Y.Z or X.Y.Z-rcN.
+# (release/publish.sh for ops/ship.sh) requires the shim to equal the tag.
 # kind: release for an X.Y.0 tag (or its release candidate) that builds the shim, hotfix for a later patch or a carried shim.
-# Prints key=value lines (shim, launcher, build_shim, build_launcher, kind); --github-output appends them there.
-# Exit 1 with the reason when a rule does not hold, 2 for a wrong command line. (Was release/versions.py until 2026-11-14; the launcher's
-# version came from launcher/fh2mp_launcher/version.py until 1.5.0.)
+# Prints key=value lines (shim, build_shim, kind); --github-output appends them there.
+# Exit 1 with the reason when a rule does not hold, 2 for a wrong command line. (Was release/versions.py until 2026-11-14.)
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tag= full=0 out=
@@ -33,9 +32,6 @@ re='^([0-9]+)\.([0-9]+)\.([0-9]+)(-rc([0-9]+))?$'
 
 trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; s=${s%"${s##*[![:space:]]}"}; printf '%s' "$s"; }
 shim=$(trim "$(cat "$root/shim/VERSION")")
-# the pin's top-level "version" (the file's first "version" key; fh2mp-release launcher-pin reads the whole file)
-[ -f "$root/release/launcher.json" ] || fail "release/launcher.json is missing: it pins the launcher the manifest names"
-launcher=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$root/release/launcher.json" | head -n 1)
 
 # vkey v -> "major minor patch stable rc" (stable 1, a release candidate 0), compared field by field
 vkey() {
@@ -54,9 +50,7 @@ newer() { # newer a b: a's key above b's
 line() { local -a x; read -r -a x <<<"$(vkey "$1")"; echo "${x[0]}.${x[1]}"; }
 
 [[ $shim =~ $re ]] || fail "shim/VERSION is '$shim', not X.Y.Z or X.Y.Z-rcN"
-[[ $launcher =~ $re ]] || fail "the launcher pin's version (release/launcher.json) is '$launcher', not X.Y.Z or X.Y.Z-rcN"
 
-build_launcher=false
 if [ -z "$tag" ]; then
   build_shim=true kind=release
 else
@@ -75,6 +69,6 @@ else
   [[ $ver =~ $re ]]
   if [ $build_shim = true ] && [ "$((10#${BASH_REMATCH[3]}))" = 0 ]; then kind=release; else kind=hotfix; fi
 fi
-lines=$(printf 'shim=%s\nlauncher=%s\nbuild_shim=%s\nbuild_launcher=%s\nkind=%s\n' "$shim" "$launcher" "$build_shim" "$build_launcher" "$kind")
+lines=$(printf 'shim=%s\nbuild_shim=%s\nkind=%s\n' "$shim" "$build_shim" "$kind")
 printf '%s\n' "$lines"
 [ -z "$out" ] || printf '%s\n' "$lines" >> "$out"

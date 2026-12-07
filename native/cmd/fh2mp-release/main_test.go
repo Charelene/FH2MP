@@ -67,77 +67,50 @@ func newRelease(t *testing.T, edit func(m map[string]any), assets map[string]int
 
 func sha(c string) string { return strings.Repeat(c, 64) }
 
-// the pin of newRelease's launcher files
-func fixturePin() *launcherPin {
-	return &launcherPin{Version: "1.4.1", MinLauncher: "1.4.1", Repo: "o/r", Tag: "v1.4.1", Assets: map[string]pinAsset{
-		"windows-x64-installer": {"setup.exe", sha("1"), 10}, "windows-x64-portable": {"portable.zip", sha("2"), 11},
-		"linux-deb": {"x.deb", sha("3"), 12}, "linux-appimage": {"x.AppImage", sha("4"), 13},
-	}}
-}
-
 func TestManifest(t *testing.T) {
+	// a release up to 1.5.4: it names a launcher, whose files must be published, whichever launcher it is
 	f := newRelease(t, nil, nil)
-	pin := fixturePin()
-	out, err := checkManifest(f.dir, "v1.4.1", "1.4.1", "1.4.1", f.pub, pin)
-	if err != nil || out != "manifest ok: linux-appimage, linux-deb, windows-x64-installer, windows-x64-portable" {
+	out, err := checkManifest(f.dir, "v1.4.1", "1.4.1", f.pub)
+	if err != nil || out != "manifest ok: shim 1.4.1" {
 		t.Fatalf("good release: %q %v", out, err)
 	}
+	// since 1.5.5: no launcher
+	own := newRelease(t, func(m map[string]any) { delete(m, "launcher") }, map[string]int64{"fh2mp-shim-1.4.1.zip": 1000, "manifest.json": 5})
+	if out, err := checkManifest(own.dir, "v1.4.1", "1.4.1", own.pub); err != nil || out != "manifest ok: shim 1.4.1" {
+		t.Fatalf("no launcher: %q %v", out, err)
+	}
 	other, _, _ := ed25519.GenerateKey(rand.Reader)
-	if _, err := checkManifest(f.dir, "v1.4.1", "1.4.1", "1.4.1", other, pin); err == nil || err.Error() != "the release manifest signature is not valid" {
+	if _, err := checkManifest(f.dir, "v1.4.1", "1.4.1", other); err == nil || err.Error() != "the release manifest signature is not valid" {
 		t.Fatalf("another key: %v", err)
 	}
-	if _, err := checkManifest(f.dir, "v1.4.2", "1.4.1", "1.4.1", f.pub, pin); err == nil || err.Error() != "manifest tag mismatch" {
+	if _, err := checkManifest(f.dir, "v1.4.2", "1.4.1", f.pub); err == nil || err.Error() != "manifest tag mismatch" {
 		t.Fatalf("tag: %v", err)
 	}
-	if _, err := checkManifest(f.dir, "v1.4.1", "1.4.0", "1.4.1", f.pub, pin); err == nil || err.Error() != "manifest shim version '1.4.1', expected 1.4.0" {
+	if _, err := checkManifest(f.dir, "v1.4.1", "1.4.0", f.pub); err == nil || err.Error() != "manifest shim version '1.4.1', expected 1.4.0" {
 		t.Fatalf("shim version: %v", err)
-	}
-	if _, err := checkManifest(f.dir, "v1.4.1", "1.4.1", "1.4.0", f.pub, pin); err == nil || !strings.HasPrefix(err.Error(), "manifest launcher version") {
-		t.Fatalf("launcher version: %v", err)
 	}
 	// a changed byte after signing
 	raw, _ := os.ReadFile(filepath.Join(f.dir, "manifest.json"))
 	writeFile(t, filepath.Join(f.dir, "manifest.json"), strings.Replace(string(raw), `"size":1000`, `"size":1001`, 1))
-	if _, err := checkManifest(f.dir, "v1.4.1", "1.4.1", "1.4.1", f.pub, pin); err == nil || err.Error() != "the release manifest signature is not valid" {
+	if _, err := checkManifest(f.dir, "v1.4.1", "1.4.1", f.pub); err == nil || err.Error() != "the release manifest signature is not valid" {
 		t.Fatalf("tampered: %v", err)
 	}
 
 	short := newRelease(t, nil, map[string]int64{"fh2mp-shim-1.4.1.zip": 1000, "setup.exe": 10, "portable.zip": 3, "x.deb": 12, "x.AppImage": 13})
-	if _, err := checkManifest(short.dir, "v1.4.1", "1.4.1", "1.4.1", short.pub, pin); err == nil || err.Error() != "missing/incomplete release asset: portable.zip" {
+	if _, err := checkManifest(short.dir, "v1.4.1", "1.4.1", short.pub); err == nil || err.Error() != "missing/incomplete release asset: portable.zip" {
 		t.Fatalf("short asset: %v", err)
 	}
 	gone := newRelease(t, nil, map[string]int64{"setup.exe": 10, "portable.zip": 11, "x.deb": 12, "x.AppImage": 13})
-	if _, err := checkManifest(gone.dir, "v1.4.1", "1.4.1", "1.4.1", gone.pub, pin); err == nil || err.Error() != "missing/incomplete release asset: fh2mp-shim-1.4.1.zip" {
+	if _, err := checkManifest(gone.dir, "v1.4.1", "1.4.1", gone.pub); err == nil || err.Error() != "missing/incomplete release asset: fh2mp-shim-1.4.1.zip" {
 		t.Fatalf("missing shim zip: %v", err)
 	}
-	nodeb := newRelease(t, func(m map[string]any) {
-		delete(m["launcher"].(map[string]any)["assets"].(map[string]any), "linux-deb")
-	}, nil)
-	if _, err := checkManifest(nodeb.dir, "v1.4.1", "1.4.1", "1.4.1", nodeb.pub, pin); err == nil || err.Error() != "the manifest is missing launcher packages" {
-		t.Fatalf("no deb: %v", err)
+	ownGone := newRelease(t, func(m map[string]any) { delete(m, "launcher") }, map[string]int64{"manifest.json": 5})
+	if _, err := checkManifest(ownGone.dir, "v1.4.1", "1.4.1", ownGone.pub); err == nil || err.Error() != "missing/incomplete release asset: fh2mp-shim-1.4.1.zip" {
+		t.Fatalf("no launcher, missing shim zip: %v", err)
 	}
 	schema := newRelease(t, func(m map[string]any) { m["schema"] = 2 }, nil)
-	if _, err := checkManifest(schema.dir, "v1.4.1", "1.4.1", "1.4.1", schema.pub, pin); err == nil || !strings.Contains(err.Error(), "format") {
+	if _, err := checkManifest(schema.dir, "v1.4.1", "1.4.1", schema.pub); err == nil || !strings.Contains(err.Error(), "format") {
 		t.Fatalf("schema 2: %v", err)
-	}
-	// a launcher file other than the pinned one (another hash), and one the pin does not name
-	otherFile := newRelease(t, func(m map[string]any) {
-		m["launcher"].(map[string]any)["assets"].(map[string]any)["linux-deb"] = map[string]any{"name": "x.deb", "sha256": sha("9"), "size": 12}
-	}, nil)
-	if _, err := checkManifest(otherFile.dir, "v1.4.1", "1.4.1", "1.4.1", otherFile.pub, pin); err == nil ||
-		err.Error() != "the manifest's launcher linux-deb (x.deb) is not the file release/launcher.json pins" {
-		t.Fatalf("another file: %v", err)
-	}
-	fewer := fixturePin()
-	delete(fewer.Assets, "linux-deb")
-	fresh := newRelease(t, nil, nil)
-	if _, err := checkManifest(fresh.dir, "v1.4.1", "1.4.1", "1.4.1", fresh.pub, fewer); err == nil || !strings.Contains(err.Error(), "linux-deb") {
-		t.Fatalf("a flavour the pin does not name: %v", err)
-	}
-	// a pin without a flavour: the manifest may lack it too
-	nodebOK, _ := checkManifest(nodeb.dir, "v1.4.1", "1.4.1", "1.4.1", nodeb.pub, fewer)
-	if nodebOK != "manifest ok: linux-appimage, windows-x64-installer, windows-x64-portable" {
-		t.Fatalf("three flavours: %q", nodebOK)
 	}
 }
 
@@ -256,7 +229,7 @@ func TestGetAndConfigCheck(t *testing.T) {
 func TestCommandLine(t *testing.T) {
 	var u usageError
 	for _, args := range [][]string{nil, {"nope"}, {"manifest", "a"}, {"gamedb"}, {"get"}, {"config-check", "1"}, {"manifest-build", "--tag", "v1.5.0"},
-		{"manifest-build", "--nope", "x"}, {"keygen"}, {"zip", "a.zip", "dir"}, {"launcher-pin", "a", "b"}} {
+		{"manifest-build", "--nope", "x"}, {"keygen"}, {"zip", "a.zip", "dir"}, {"manifest", "a", "b", "c", "d"}} {
 		if _, err := run(args, strings.NewReader("")); !errors.As(err, &u) {
 			t.Fatalf("%v: %v", args, err)
 		}

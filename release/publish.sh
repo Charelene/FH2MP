@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Publishes a reviewed commit: pushes it, waits for its ci.yml checks, stores the signing key as a GitHub secret, tags, and lets the
-# workflow (.github/workflows/release.yml) build and sign the shim, take Encore's files (release/launcher.json), sign the manifest and create the
-# GitHub release (pre-release if the tag has a '-').
+# workflow (.github/workflows/release.yml) build and sign the shim, sign the manifest and create the GitHub release (pre-release if the tag
+# has a '-'). The launcher (Encore) is released on its own and is not part of an FH2MP release.
 #   release/publish.sh v1.0.0-rc1
 # A hotfix (release/versions.sh) is published from its hotfix/X.Y branch: ops/ship-hotfix.sh; a full release from develop: ops/ship.sh.
 # Requires a clean, already committed tree; never stages or commits files.
@@ -15,8 +15,6 @@ key=${FH2MP_RELEASE_KEY_FILE:-$HOME/.config/fh2mp-release/signing.key}
 
 full=--full; [ -n "${FH2MP_PUBLISH_HOTFIX:-}" ] && full=
 release/versions.sh --tag "$tag" $full >/dev/null || exit 1
-# Encore's files are pinned with their hashes before anything leaves this machine (the release workflow checks them again)
-reltool launcher-pin check || exit 1
 [ -f "release/notes/$tag.md" ] || echo "note: no release/notes/$tag.md, GitHub will generate the notes"
 [ -f "$key" ] || { echo "signing key not found: $key"; exit 1; }
 gh auth status >/dev/null 2>&1 || { echo "gh is not logged in"; exit 1; }

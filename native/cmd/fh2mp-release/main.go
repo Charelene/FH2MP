@@ -1,19 +1,18 @@
 // Command fh2mp-release holds what the release scripts (release/publish.sh, release/build_shim_zip.sh, .github/workflows/release.yml,
 // ops/ship-hotfix.sh, ops/ship.sh, ops/release-prod.sh) need beyond the shell: the signed manifest of a release, built and checked, the
-// launcher pin, the canonical car database, the Azimuth builds the shim supports and the launcher config the LSP reports. Until 2026-11-14
-// the checks were Python one-liners in those scripts, and until 1.5.0 the manifest was built by release/make_manifest.py and the key made by
-// release/keygen.py; the rules, the messages and the manifest's bytes are the same.
+// canonical car database, the Azimuth builds the shim supports and the launcher config the LSP reports. Until 2026-11-14 the checks were
+// Python one-liners in those scripts, and until 1.5.0 the manifest was built by release/make_manifest.py and the key made by
+// release/keygen.py; the rules, the messages and the manifest's bytes are the same. Since 1.5.5 a release names no launcher: Encore is
+// released and updated on its own (Charelene/Encore-Launcher), and the server's minLauncher says which one plays.
 //
-//	fh2mp-release manifest <dir> <tag> <shim version> <launcher version> [--root DIR]
+//	fh2mp-release manifest <dir> <tag> <shim version> [--root DIR]
 //	    dir holds manifest.json, manifest.json.sig and assets.json (gh release view --json assets). The signature is checked with the release
-//	    key (release/release-key.pub, or FH2MP_RELEASE_PUBKEY as the launchers read it); the launcher entry must be the one release/launcher.json pins.
-//	fh2mp-release manifest-build --tag vX.Y.Z --dist DIR --kind release|hotfix|rollback [--shim-version V] [--carry-dir DIR] [--min-launcher V]
+//	    key (release/release-key.pub, or FH2MP_RELEASE_PUBKEY as the launchers read it).
+//	fh2mp-release manifest-build --tag vX.Y.Z --dist DIR --kind release|hotfix|rollback [--shim-version V] [--carry-dir DIR]
 //	        [--notes TEXT] [--key FILE] [--root DIR]
 //	    writes DIR/manifest.json and DIR/manifest.json.sig: the shim built for the tag (DIR/fh2mp-shim-<V>.zip), or, when --shim-version is
-//	    another version, its entry from DIR-of-carry/v<V>/manifest.json (checked with the key) and its zip in DIR; the launcher pinned in
-//	    release/launcher.json, every file in DIR with the pin's SHA-256 and size. The key is the base64 seed in FILE or FH2MP_RELEASE_KEY.
-//	fh2mp-release launcher-pin check|version|min|repo|tag|names|flavours [--root DIR]
-//	    release/launcher.json, complete: what it names, one field per call.
+//	    another version, its entry from DIR-of-carry/v<V>/manifest.json (checked with the key) and its zip in DIR. The key is the base64 seed
+//	    in FILE or FH2MP_RELEASE_KEY.
 //	fh2mp-release keygen <file>
 //	    a new release key pair: the private seed into <file> (must not exist), the public half printed for release/release-key.pub.
 //	fh2mp-release zip <out.zip> <dir> <file>...
@@ -87,35 +86,26 @@ func root(args []string) ([]string, string) {
 
 func run(args []string, stdin io.Reader) (string, error) {
 	if len(args) == 0 {
-		return "", usageError("usage: fh2mp-release manifest|manifest-build|launcher-pin|keygen|zip|gamedb|compat|get|config-check ...")
+		return "", usageError("usage: fh2mp-release manifest|manifest-build|keygen|zip|gamedb|compat|get|config-check ...")
 	}
 	cmd, args := args[0], args[1:]
 	args, dir := root(args)
 	switch cmd {
 	case "manifest":
-		if len(args) != 4 {
-			return "", usageError("usage: fh2mp-release manifest <dir> <tag> <shim version> <launcher version> [--root DIR]")
+		if len(args) != 3 {
+			return "", usageError("usage: fh2mp-release manifest <dir> <tag> <shim version> [--root DIR]")
 		}
 		key, err := releaseKey(dir)
 		if err != nil {
 			return "", err
 		}
-		pin, err := readPin(dir)
-		if err != nil {
-			return "", err
-		}
-		return checkManifest(args[0], args[1], args[2], args[3], key, pin)
+		return checkManifest(args[0], args[1], args[2], key)
 	case "manifest-build":
 		a, err := parseBuildArgs(args, dir)
 		if err != nil {
 			return "", err
 		}
 		return manifestBuild(a)
-	case "launcher-pin":
-		if len(args) != 1 {
-			return "", usageError("usage: fh2mp-release launcher-pin check|version|min|repo|tag|names|flavours [--root DIR]")
-		}
-		return launcherPinCmd(dir, args[0])
 	case "keygen":
 		if len(args) != 1 {
 			return "", usageError("usage: fh2mp-release keygen <file>")
@@ -180,9 +170,9 @@ type asset struct {
 }
 
 // checkManifest: what ops/release-prod.sh needs before it raises the minimums: the manifest is signed with the release key, names this tag
-// and these versions, lists exactly the launcher files release/launcher.json pins (each with the pin's SHA-256 and size), and every file it
-// names is published at its size.
-func checkManifest(dir, tag, shim, launcher string, key ed25519.PublicKey, pin *launcherPin) (string, error) {
+// and this shim, and every file it names is published at its size. A release up to 1.5.4 also names a launcher: its files must be published
+// too, but which launcher it is no longer matters (the server's minLauncher says which one plays).
+func checkManifest(dir, tag, shim string, key ed25519.PublicKey) (string, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {
 		return "", err
@@ -203,8 +193,7 @@ func checkManifest(dir, tag, shim, launcher string, key ed25519.PublicKey, pin *
 			asset
 		} `json:"shim"`
 		Launcher *struct {
-			Version string              `json:"version"`
-			Assets  map[string]pinAsset `json:"assets"`
+			Assets map[string]asset `json:"assets"`
 		} `json:"launcher"`
 	}
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -223,24 +212,11 @@ func checkManifest(dir, tag, shim, launcher string, key ed25519.PublicKey, pin *
 		}
 		return "", fmt.Errorf("manifest shim version '%s', expected %s", got, shim)
 	}
-	if m.Launcher == nil || m.Launcher.Version != launcher {
-		got := ""
-		if m.Launcher != nil {
-			got = m.Launcher.Version
-		}
-		return "", fmt.Errorf("manifest launcher version '%s', expected %s", got, launcher)
-	}
 	var names []string
-	for _, want := range pin.keys() {
-		if _, ok := m.Launcher.Assets[want]; !ok {
-			return "", errors.New("the manifest is missing launcher packages")
+	if m.Launcher != nil {
+		for k := range m.Launcher.Assets {
+			names = append(names, k)
 		}
-	}
-	for k, a := range m.Launcher.Assets {
-		if p, ok := pin.Assets[k]; !ok || p != a {
-			return "", fmt.Errorf("the manifest's launcher %s (%s) is not the file release/launcher.json pins", k, a.Name)
-		}
-		names = append(names, k)
 	}
 	sort.Strings(names)
 	pb, err := os.ReadFile(filepath.Join(dir, "assets.json"))
@@ -259,14 +235,14 @@ func checkManifest(dir, tag, shim, launcher string, key ed25519.PublicKey, pin *
 	}
 	files := []asset{m.Shim.asset}
 	for _, k := range names {
-		files = append(files, asset{m.Launcher.Assets[k].Name, m.Launcher.Assets[k].Size})
+		files = append(files, m.Launcher.Assets[k])
 	}
 	for _, a := range files {
 		if size, ok := published[a.Name]; !ok || size != a.Size || a.Size <= 0 {
 			return "", fmt.Errorf("missing/incomplete release asset: %s", a.Name)
 		}
 	}
-	return "manifest ok: " + strings.Join(names, ", "), nil
+	return "manifest ok: shim " + shim, nil
 }
 
 func checkGameDB(path string) (string, error) {
