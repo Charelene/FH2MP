@@ -1,0 +1,99 @@
+name: Malicious comment filter
+
+on:
+  issue_comment:
+    types: [created, edited]
+
+  pull_request_review_comment:
+    types: [created, edited]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  filter:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Scan and delete malicious comment
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const event = context.eventName;
+
+            let body = "";
+            let commentId = null;
+            let kind = null;
+
+            if (event === "issue_comment") {
+              body = context.payload.comment.body || "";
+              commentId = context.payload.comment.id;
+              kind = "issue";
+            }
+
+            if (event === "pull_request_review_comment") {
+              body = context.payload.comment.body || "";
+              commentId = context.payload.comment.id;
+              kind = "review";
+            }
+
+            // Normalized copy for matching.
+            const text = body
+              .toLowerCase()
+              .replace(/[`'"“”‘’]/g, "")
+              .replace(/\s+/g, " ");
+
+            const patterns = [
+              // iex (irm ...)
+              /\biex\b.{0,150}\birm\b/i,
+              /\binvoke-expression\b.{0,150}\binvoke-restmethod\b/i,
+
+              // reverse order / variables / basic obfuscation
+              /\birm\b.{0,300}\biex\b/i,
+              /\binvoke-restmethod\b.{0,300}\binvoke-expression\b/i,
+
+              // Invoke-WebRequest -> Invoke-Expression
+              /\biwr\b.{0,300}\biex\b/i,
+              /\binvoke-webrequest\b.{0,300}\binvoke-expression\b/i,
+
+              // PowerShell downloading something + execution
+              /\b(irm|iwr|invoke-restmethod|invoke-webrequest)\b.{0,300}https?:\/\//i,
+
+              // Common pipe-to-execution pattern
+              /https?:\/\/.{0,300}\|\s*(iex|invoke-expression)\b/i,
+            ];
+
+            // Catch the specific concatenation trick shown in the screenshot:
+            // "sfcsс{0}.s{1}" -f "an","bs"
+            // and similar string-format URL construction.
+            const suspiciousObfuscation =
+              /-f\s+["'][^"']+["']\s*,\s*["'][^"']+["']/i.test(body) &&
+              /\b(iex|irm|iwr)\b/i.test(text);
+
+            const malicious =
+              patterns.some(pattern => pattern.test(text)) ||
+              suspiciousObfuscation;
+
+            if (!malicious) {
+              console.log("Comment clean.");
+              return;
+            }
+
+            console.log(`Deleting malicious ${kind} comment ${commentId}`);
+
+            if (kind === "issue") {
+              await github.rest.issues.deleteComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: commentId,
+              });
+            }
+
+            if (kind === "review") {
+              await github.rest.pulls.deleteReviewComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: commentId,
+              });
+            }
