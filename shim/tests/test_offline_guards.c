@@ -15,9 +15,11 @@ static FH2Mod *registered(const FH2ModInfo *info) { (void)info; return (FH2Mod *
 static void *base(void) { return g_img; }
 static void *code(uint32_t ms) { (void)ms; return g_img; }
 static int enable(FH2Mod *m, FH2Hook *h) { (void)m; return h != NULL; }
+static char g_first_patch[128];   /* the first change the shim asked for */
 static FH2Hook *patch(FH2Mod *m, const char *name, void *at, const void *expect, const void *bytes, uint32_t n)
 {
-    (void)m; (void)name;
+    (void)m;
+    if (!g_first_patch[0]) lstrcpynA(g_first_patch, name, sizeof g_first_patch);
     if (memcmp(at, expect, n)) return NULL;
     memcpy(at, bytes, n);
     return (FH2Hook *)1;
@@ -118,9 +120,11 @@ int wmain(int argc, wchar_t **argv)
     }
     fputs(g_log, stdout);
     assert(strstr(g_log, "offline: FH2MP_OFFLINE is set"));
-    assert(strstr(g_log, "offline: 2 of 16 crash guards made (the lines above name the ones that were not)\n"));
+    assert(strstr(g_log, "offline: 2 of 19 crash guards made (the lines above name the ones that were not)\n"));
     assert(g_img[0x10c8974u] == 0xff && g_img[0x10c8975u] == 0x15);    /* call [rip+slot] into the placement fallback */
     assert(g_img[0x21f44du] == 0xff && g_img[0x21f44eu] == 0x15);      /* call [rip+slot] into the Cinematics check */
+    assert(strstr(g_first_patch, "placement"));                         /* the game may place a texture any moment: nothing goes before it (#651) */
+    assert(!strstr(g_log, "placement") || strstr(g_log, "placement") < strstr(g_log, "dtconv"));
     assert(strstr(g_log, "dtconv") && strstr(g_log, "; not patched\n")); /* the hook guards checked their sites and said why not */
     assert(!strstr(g_log, "session:"));                                 /* nothing of the online path */
     puts("PASS: an offline run makes the crash guards once the game's code is ready, and only those");

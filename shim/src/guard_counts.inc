@@ -53,7 +53,7 @@ static int guard_counts_changed(const guard_count *c, unsigned n, long *sent)
 
 #ifndef GUARD_COUNTS_LOGIC_ONLY
 
-#define GUARD_COUNTS_N 15
+#define GUARD_COUNTS_N 19
 
 /* The guards' own counters, read as they are (a racy read only delays a count to the next request). */
 static unsigned guard_counts_read(guard_count *c)
@@ -74,6 +74,10 @@ static unsigned guard_counts_read(guard_count *c)
     c[n].name = "placement", c[n++].count = g_place_logged;
     c[n].name = "netstrings", c[n++].count = g_string_rejections[0] + g_string_rejections[1] + g_string_rejections[2];
     c[n].name = "drivatarlist", c[n++].count = g_dlg_hits;
+    c[n].name = "uitext", c[n++].count = g_utg_hits;
+    c[n].name = "timeofday", c[n++].count = g_tod_hits;
+    c[n].name = "gaugedash", c[n++].count = g_gdg_hits;
+    c[n].name = "lapcounter", c[n++].count = g_lmc_skipped;
     return n;
 }
 

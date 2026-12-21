@@ -113,6 +113,12 @@ int main(int argc, char **argv)
             "complookup: a component lookup on a missing (NULL) entity, called from game+0x2d8e00, answered 'no component' instead of reading address 0x68 at game+0x2d8ea4 (#1)\n",
             "travelxp: a route's XP was not rounded: the travel XP component's RoundXPTo is 0 (it would divide by zero at game+0x66a492); the XP is the route's own, clamped to MinXP..MaxXP (#1)\n",
             "drivatarlist: a local profile was given no Drivatar: record 0 of a list of 0 (it would read address 0 at game+0x12467e3) (#1)\n",
+            "uitext: a text control was given no text object, called from game+0x140af4e; shown empty instead of reading address 0 at game+0x1411d43 (#1)\n",
+            "timeofday: the local player has no time-of-day object (player+0x480); its switch is not written, where the game would read address 0x27 at game+0x93ca20 (#1)\n",
+            "gaugedash: the car's highest revs (22500) need more dashes than the rev gauge has (21); the gauge ends at its last dash, where the game would read address 0x40 at game+0xad85c5 (#1)\n",
+            "lapcounter: the lap counter has a view but no progress object (component+0xa8); this update is skipped, where the game would read address 0 at game+0x78395f (#1)\n",
+            "entlist: an entity group's child list had no head (it would read address 0 at game+0x551827); walked as an empty list (#1)\n",
+            "smguard: an animation state machine whose definition counts nodes but which has no node list was torn down without walking the list (it would read NULL at game+0x1710ec4) (#1)\n",
             "carroom: a new world's car list has room for 256 cars before it would move (the list moved under a worker thread in #486) (#1)\n",
             "nulltorque: skipped a car's torque curve scale\n",
             "torqueload: a car's engine curve is not usable; the native fallback is used\n",
@@ -125,7 +131,7 @@ int main(int argc, char **argv)
             "carwait: the wait for every player's car is let through after 41 s: nothing in the car cache changed for 20 s (free slots 0, cars waiting for a slot 2, loading 0, loaded 9)\n",
             0};
         wchar_t path[MAX_PATH];
-        char buf[8192];
+        char buf[16384];
         DWORD n = 0;
         int i;
         GetTempPathW(MAX_PATH, path);
