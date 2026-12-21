@@ -1,24 +1,38 @@
-/* The failed allocation behind game+0x125D9E8 (report 4e561e98e5c73053, the #91/#369/#437 family).
+/* The game's own out-of-memory stops (report 4e561e98e5c73053, the #91 family; #618). FH2 1.0.0.64.
  *
- * The game writes the value 1 at game+0x125D9E8; once the commit charge is exhausted that write faults (0xc0000005 writing 0x1) and Azimuth
- * stops on out of memory. No mod is on the call stack, so the fault is the game's own unchecked allocation result, not one of our hooks.
- * Instead of an access violation the game now ends with STATUS_NO_MEMORY (0xC0000017) after one line naming the figures: a clean quit
- * the launcher reports as an out-of-memory stop rather than a crash to file.
+ * When an allocation fails the game logs it and then writes to an address that is never mapped, to end itself. It does so in three places
+ * [C: disassembly]:
+ *     14125d9e8  mov [0x1],edi     "Heap alloc failed"               (#91, #480)
+ *     14125da99  mov [0x2],edi     "XMemAlloc alloc failed"          (#618: exception 0xc0000005 writing 0x2, system commit 100%)
+ *     14125f599  mov [0x0],esi     "Small block page alloc failed"   (no report of it yet)
+ * No mod is on the call stack, so the fault is the game's own failed allocation, not one of our hooks. Instead of an access violation the game now
+ * ends with STATUS_NO_MEMORY (0xC0000017) after one line naming the figures: a clean quit the launcher reports as an out-of-memory stop rather than
+ * a crash to file. Until 2026-12-21 only the first place was known here.
  *
- * Only under memory pressure. A fault at the same address with RAM free is still a normal crash, so an unrelated bug there keeps
- * producing a crash report and a dump. FH2MP_NO_OOMGUARD=1 turns the guard off.
+ * Only under memory pressure. The same fault with RAM free is still a normal crash, so an unrelated bug there keeps producing a crash report and a
+ * dump. FH2MP_NO_OOMGUARD=1 turns the guard off.
  */
-#define OOM_FAULT_RVA 0x125D9E8ull
+static const struct {
+    unsigned long long rva;      /* the writing instruction */
+    unsigned long long target;   /* the address it writes to */
+} g_oom_stops[] = {{0x125D9E8ull, 1}, {0x125DA99ull, 2}, {0x125F599ull, 0}};
 #define OOM_STATUS_NO_MEMORY 0xC0000017u
 #define OOM_FREE_FIFTH 20u /* free RAM under a twentieth of RAM counts as exhausted */
 #define OOM_COMMIT_PCT 90u /* or the system commit charge at or above 90% of its limit */
 
-/* The decision, without Windows calls: fault_off = ExceptionAddress - image base, the memory figures in bytes (GlobalMemoryStatusEx:
- * ullAvailPhys, ullTotalPhys, ullTotalPageFile, ullAvailPageFile). Any zero figure is "unknown" and never triggers. */
-static int oom_fault_is_allocation(unsigned long long fault_off, unsigned long long free_bytes, unsigned long long ram_bytes,
-                                   unsigned long long commit_limit, unsigned long long commit_avail)
+/* The decision, without Windows calls: fault_off = ExceptionAddress - image base, target = the address the write faulted on, then the memory
+ * figures in bytes (GlobalMemoryStatusEx: ullAvailPhys, ullTotalPhys, ullTotalPageFile, ullAvailPageFile). Any zero figure is "unknown" and never
+ * triggers. */
+static int oom_fault_is_allocation(unsigned long long fault_off, unsigned long long target, unsigned long long free_bytes,
+                                   unsigned long long ram_bytes, unsigned long long commit_limit, unsigned long long commit_avail)
 {
-    if (fault_off != OOM_FAULT_RVA) {
+    unsigned i;
+    for (i = 0; i < sizeof g_oom_stops / sizeof g_oom_stops[0]; i++) {
+        if (fault_off == g_oom_stops[i].rva && target == g_oom_stops[i].target) {
+            break;
+        }
+    }
+    if (i == sizeof g_oom_stops / sizeof g_oom_stops[0]) {
         return 0;
     }
     if (ram_bytes && free_bytes < ram_bytes / OOM_FREE_FIFTH) {
@@ -38,7 +52,7 @@ static LONG CALLBACK oom_guard_veh(EXCEPTION_POINTERS *ep)
     unsigned char *img;
     unsigned long long off;
 
-    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) {
+    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 || er->ExceptionInformation[0] != 1) {   /* 1: a write */
         return EXCEPTION_CONTINUE_SEARCH;
     }
     img = find_fh2_image();
@@ -50,11 +64,13 @@ static LONG CALLBACK oom_guard_veh(EXCEPTION_POINTERS *ep)
     if (!GlobalMemoryStatusEx(&m)) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    if (!oom_fault_is_allocation(off, m.ullAvailPhys, m.ullTotalPhys, m.ullTotalPageFile, m.ullAvailPageFile)) {
+    if (!oom_fault_is_allocation(off, er->ExceptionInformation[1], m.ullAvailPhys, m.ullTotalPhys, m.ullTotalPageFile, m.ullAvailPageFile)) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     log_begin();
-    log_raw("crash: memory exhausted: the game's write at game+0x125D9E8 hit an unwritable page (commit ");
+    log_raw("crash: memory exhausted (out of memory): an allocation of the game failed and it stopped itself at game+0x");
+    log_hex(off, 7);
+    log_raw(" (commit ");
     log_dec((unsigned long)((m.ullTotalPageFile - m.ullAvailPageFile) >> 20));
     log_raw(" MB of ");
     log_dec((unsigned long)(m.ullTotalPageFile >> 20));
