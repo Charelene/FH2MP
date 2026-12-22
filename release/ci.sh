@@ -261,6 +261,12 @@ unit_shim_checks() {   # the shim checks that need a C compiler and nothing else
     run "shim tune gate" shim/tests/test_tune_gate.sh
     run "shim travel xp guard" shim/tests/test_travelxp_guard.sh
     run "shim entity list guard" shim/tests/test_entity_list_guard.sh
+    run "shim drivatar list guard" shim/tests/test_drivatar_list_guard.sh
+    run "shim ui text guard" shim/tests/test_ui_text_guard.sh
+    run "shim time of day guard" shim/tests/test_timeofday_guard.sh
+    run "shim gauge dash guard" shim/tests/test_gauge_dash_guard.sh
+    run "shim lap counter guard" shim/tests/test_lap_counter_guard.sh
+    run "shim placement order" shim/tests/test_placement_order.sh
     run "shim oom guard" shim/tests/test_oom_guard.sh
     run "shim event fix" shim/tests/test_event_fix.sh
     run "shim model unload guard" shim/tests/test_model_unload.sh

@@ -18,23 +18,34 @@ int main(void)
     const unsigned long long used90 = limit * 90 / 100;          /* the commit charge at exactly 90% of its limit */
 
     /* the reported fault: 16 GB RAM, free RAM 17 MB, system commit at 100% */
-    CHECK(oom_fault_is_allocation(0x125D9E8ull, 17 * MB, ram, limit, limit - limit));
+    CHECK(oom_fault_is_allocation(0x125D9E8ull, 1, 17 * MB, ram, limit, limit - limit));
     /* healthy play: the same address with RAM free and room in the commit charge is a normal crash to report */
-    CHECK(!oom_fault_is_allocation(0x125D9E8ull, 8 * GB, ram, limit, limit - room));
+    CHECK(!oom_fault_is_allocation(0x125D9E8ull, 1, 8 * GB, ram, limit, limit - room));
     /* free RAM alone: under a twentieth counts, at a twentieth does not */
-    CHECK(oom_fault_is_allocation(0x125D9E8ull, ram / 20 - 1, ram, limit, limit - room));
-    CHECK(!oom_fault_is_allocation(0x125D9E8ull, ram / 20, ram, limit, limit - room));
+    CHECK(oom_fault_is_allocation(0x125D9E8ull, 1, ram / 20 - 1, ram, limit, limit - room));
+    CHECK(!oom_fault_is_allocation(0x125D9E8ull, 1, ram / 20, ram, limit, limit - room));
     /* commit alone: 90% counts, one byte under does not */
-    CHECK(oom_fault_is_allocation(0x125D9E8ull, 4 * GB, ram, limit, limit - used90));
-    CHECK(!oom_fault_is_allocation(0x125D9E8ull, 4 * GB, ram, limit, limit - used90 + 1));
+    CHECK(oom_fault_is_allocation(0x125D9E8ull, 1, 4 * GB, ram, limit, limit - used90));
+    CHECK(!oom_fault_is_allocation(0x125D9E8ull, 1, 4 * GB, ram, limit, limit - used90 + 1));
     /* other addresses are someone else's crash */
-    CHECK(!oom_fault_is_allocation(0x125D9E7ull, 0, ram, limit, 0));
-    CHECK(!oom_fault_is_allocation(0x125D9E9ull, 0, ram, limit, 0));
-    CHECK(!oom_fault_is_allocation(0, 0, ram, limit, 0));
+    CHECK(!oom_fault_is_allocation(0x125D9E7ull, 1, 0, ram, limit, 0));
+    CHECK(!oom_fault_is_allocation(0x125D9E9ull, 1, 0, ram, limit, 0));
+    CHECK(!oom_fault_is_allocation(0, 0, 0, ram, limit, 0));
     /* what is known still counts when the other reading failed: free RAM 0 of 16 GB is exhausted, a full commit is exhausted */
-    CHECK(oom_fault_is_allocation(0x125D9E8ull, 0, ram, 0, 0));
-    CHECK(oom_fault_is_allocation(0x125D9E8ull, 0, 0, limit, 0));
-    CHECK(!oom_fault_is_allocation(0x125D9E8ull, 0, 0, 0, 0));   /* nothing known: never a silent "clean" quit */
+    CHECK(oom_fault_is_allocation(0x125D9E8ull, 1, 0, ram, 0, 0));
+    CHECK(oom_fault_is_allocation(0x125D9E8ull, 1, 0, 0, limit, 0));
+    CHECK(!oom_fault_is_allocation(0x125D9E8ull, 1, 0, 0, 0, 0));   /* nothing known: never a silent "clean" quit */
+    /* the game's two other stops: XMemAlloc (#618) writes to 2, the small block pages to 0 */
+    CHECK(oom_fault_is_allocation(0x125DA99ull, 2, 1800 * MB, ram, limit, 0));
+    CHECK(oom_fault_is_allocation(0x125F599ull, 0, 17 * MB, ram, limit, limit - room));
+    CHECK(!oom_fault_is_allocation(0x125DA99ull, 2, 8 * GB, ram, limit, limit - room));   /* memory free: a normal crash */
+    CHECK(!oom_fault_is_allocation(0x125F599ull, 0, 8 * GB, ram, limit, limit - room));
+    /* a stop's instruction only ever writes to its own address; anything else there is another bug */
+    CHECK(!oom_fault_is_allocation(0x125D9E8ull, 2, 0, ram, limit, 0));
+    CHECK(!oom_fault_is_allocation(0x125DA99ull, 1, 0, ram, limit, 0));
+    CHECK(!oom_fault_is_allocation(0x125F599ull, 1, 0, ram, limit, 0));
+    CHECK(!oom_fault_is_allocation(0x125DA98ull, 2, 0, ram, limit, 0));
+    CHECK(!oom_fault_is_allocation(0x125F59Aull, 0, 0, ram, limit, 0));
     return failed != 0;
 }
 EOT

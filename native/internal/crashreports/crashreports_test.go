@@ -218,6 +218,7 @@ func mustGet(o pyjson.Obj, k string) any {
 }
 
 func TestTexts(t *testing.T) {
+	noRedactLimit(t)
 	fx := load(t)
 	payloads := map[string]string{}
 	for _, e := range list(fx, "validate") {

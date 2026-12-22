@@ -37,6 +37,7 @@
 
 typedef void (*lml_update_fn)(void *self);
 static lml_update_fn g_lml_orig;
+static volatile LONG g_lmc_skipped;       /* updates of the lap counter skipped for a missing object (guard_counts.inc) */
 static lml_update_fn g_lmc_orig;          /* the lap counter component's own update (same signature) */
 static const unsigned char *g_lml_img;
 static volatile LONG g_lml_laps;          /* the final lap count the server wants, 0: none */
@@ -48,6 +49,7 @@ static volatile LONG g_lml_active;        /* the server runs Last Man Standing f
 /* ---- the game's own lap counter ---- */
 #define LMC_UPDATE_RVA 0x783900u          /* HUDRaceProgressComponent::Update */
 #define LMC_DATA_OBJECT 0xd0u             /* the component's view model */
+#define LMC_PROGRESS_OBJECT 0xa8u         /* the component's object that names the unit, read without a check when there is a view model */
 #define LMC_PROGRESS_FIELD 0x130u         /* the view model's Progress text */
 #define LMC_UNITS_FIELD 0x138u            /* the view model's Units text */
 #define LMC_ISCIRCUIT_FIELD 0x148u        /* the view model's IsCircuit switch */
@@ -194,9 +196,27 @@ static void lml_counter_apply(void *component)
     lml_counter_blank_units(object);
 }
 
+/* The game's update reads [component+0xa8] at game+0x78395f whenever the component has a view model, and ends the game when it is NULL ("exception
+ * 0xc0000005 at game+0x78395f reading 0x0", issue #599, one report) [C: disassembly]. The counter then keeps what it shows for that frame. */
+static int lml_counter_unready(const unsigned char *component)
+{
+    return *(void *const *)(component + LMC_DATA_OBJECT) && !*(void *const *)(component + LMC_PROGRESS_OBJECT);
+}
+
 static void lml_counter_update(void *component)
 {
-    g_lmc_orig(component);
+    if (!lml_counter_unready(component)) {
+        g_lmc_orig(component);
+    } else {
+        LONG n = InterlockedIncrement(&g_lmc_skipped);
+        if (n == 1 || n % 10000 == 0) {   /* once a frame while it lasts */
+            log_begin();
+            log_raw("lapcounter: the lap counter has a view but no progress object (component+0xa8); this update is skipped, where the game would read "
+                    "address 0 at game+0x78395f (#");
+            log_dec((unsigned long)n);
+            log_raw(")\n");
+        }
+    }
     lml_counter_apply(component);
 }
 

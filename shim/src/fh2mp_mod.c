@@ -2367,6 +2367,10 @@ static int patch_online_meet(void)
 #include "component_lookup_guard.inc"
 #include "travelxp_guard.inc"
 #include "entity_list_guard.inc"
+#include "drivatar_list_guard.inc"
+#include "ui_text_guard.inc"
+#include "timeofday_guard.inc"
+#include "gauge_dash_guard.inc"
 #include "oom_guard.inc"
 #include "carlist_room.inc"
 #include "net_watch.inc"
@@ -5790,6 +5794,13 @@ static DWORD WINAPI late_init(LPVOID unused)
         log_raw("late: the platform returned no game base from wait_for_code; patches are tried anyway\n");
     }
     wait_for_executable_game();
+    {   /* before anything else: the game places its first textures seconds after its code is there, and one that Azimuth refuses ends the game. This
+         * was among the last patches here until 2026-12-21, and players still met the stop (#651, #668) 6 to 8 s after the start. */
+        wchar_t pf_env[8];
+        if (GetEnvironmentVariableW(L"FH2MP_NO_PLACEMENTFIX", pf_env, 8) == 0) {
+            patch_placement_fallback();
+        }
+    }
     {
         wchar_t pr_env[8];
         if (GetEnvironmentVariableW(L"FH2MP_NO_PROBE", pr_env, 8) == 0) {
@@ -5879,8 +5890,8 @@ static DWORD WINAPI late_init(LPVOID unused)
             if (GetEnvironmentVariableW(L"FH2MP_NO_STALLTRACE", env, 8) == 0) patch_stall_trace();
         }
 #endif
-        {   /* the game-bug guards here and below (hook, model, dtconv, cam, comp, travelxp, carroom, nulltorque, torqueload, garagerating, carphysics,
-             * cinematics, placement) are also made in offline runs, by offline_guards */
+        {   /* the game-bug guards here and below (hook, model, dtconv, cam, comp, travelxp, entlist, drivatar, uitext, timeofday, gaugedash, carroom,
+             * nulltorque, torqueload, garagerating, carphysics, cinematics), and placement above, are also made in offline runs, by offline_guards */
             wchar_t env[8];
             if (GetEnvironmentVariableW(L"FH2MP_NO_PARTYHUD", env, 8) == 0 && patch_party_hud() &&
                 GetEnvironmentVariableW(L"FH2MP_NO_DEVBADGE", env, 8) == 0) {
@@ -5897,6 +5908,10 @@ static DWORD WINAPI late_init(LPVOID unused)
             if (GetEnvironmentVariableW(L"FH2MP_NO_COMPGUARD", env, 8) == 0) patch_component_lookup_guard();
             if (GetEnvironmentVariableW(L"FH2MP_NO_TRAVELXPGUARD", env, 8) == 0) patch_travelxp_guard();
             if (GetEnvironmentVariableW(L"FH2MP_NO_ENTLISTGUARD", env, 8) == 0) patch_entity_list_guard();
+            if (GetEnvironmentVariableW(L"FH2MP_NO_DRIVATARGUARD", env, 8) == 0) patch_drivatar_list_guard();
+            if (GetEnvironmentVariableW(L"FH2MP_NO_TEXTGUARD", env, 8) == 0) patch_ui_text_guard();
+            if (GetEnvironmentVariableW(L"FH2MP_NO_TODGUARD", env, 8) == 0) patch_timeofday_guard();
+            if (GetEnvironmentVariableW(L"FH2MP_NO_DASHGUARD", env, 8) == 0) patch_gauge_dash_guard();
             if (GetEnvironmentVariableW(L"FH2MP_NO_CARROOM", env, 8) == 0) patch_carlist_room();
         }
         {   /* online only: an offline run sends no share anywhere */
@@ -5991,12 +6006,6 @@ static DWORD WINAPI late_init(LPVOID unused)
             wchar_t ss_env[8];
             if (GetEnvironmentVariableW(L"FH2MP_NO_SAMESESSION", ss_env, 8) == 0) {
                 patch_same_session();
-            }
-        }
-        {
-            wchar_t pf_env[8];
-            if (GetEnvironmentVariableW(L"FH2MP_NO_PLACEMENTFIX", pf_env, 8) == 0) {
-                patch_placement_fallback();
             }
         }
         {
@@ -6108,6 +6117,7 @@ static DWORD WINAPI offline_guards(LPVOID unused)
     }
 #define OFFLINE_GUARD(off_switch, call) \
     if (GetEnvironmentVariableW(off_switch, env, 8) == 0) { ++tried; made += (call) ? 1u : 0u; }
+    OFFLINE_GUARD(L"FH2MP_NO_PLACEMENTFIX", patch_placement_fallback())   /* first, as in late_init: the game may place a texture any moment */
     OFFLINE_GUARD(L"FH2MP_NO_HOOKGUARD", patch_hook_guard())
     OFFLINE_GUARD(L"FH2MP_NO_MODELGUARD", patch_model_unload_guard())
     OFFLINE_GUARD(L"FH2MP_NO_DTCONVGUARD", patch_dtconv_guard())
@@ -6115,6 +6125,10 @@ static DWORD WINAPI offline_guards(LPVOID unused)
     OFFLINE_GUARD(L"FH2MP_NO_COMPGUARD", patch_component_lookup_guard())
     OFFLINE_GUARD(L"FH2MP_NO_TRAVELXPGUARD", patch_travelxp_guard())
     OFFLINE_GUARD(L"FH2MP_NO_ENTLISTGUARD", patch_entity_list_guard())
+    OFFLINE_GUARD(L"FH2MP_NO_DRIVATARGUARD", patch_drivatar_list_guard())
+    OFFLINE_GUARD(L"FH2MP_NO_TEXTGUARD", patch_ui_text_guard())
+    OFFLINE_GUARD(L"FH2MP_NO_TODGUARD", patch_timeofday_guard())
+    OFFLINE_GUARD(L"FH2MP_NO_DASHGUARD", patch_gauge_dash_guard())
     OFFLINE_GUARD(L"FH2MP_NO_CARROOM", patch_carlist_room())
     OFFLINE_GUARD(L"FH2MP_NO_NULLTORQUE", patch_null_torque_curve())
     OFFLINE_GUARD(L"FH2MP_NO_NULLTORQUE", patch_null_torque_scale())
@@ -6122,7 +6136,6 @@ static DWORD WINAPI offline_guards(LPVOID unused)
     OFFLINE_GUARD(L"FH2MP_NO_GARAGERATING", patch_garage_rating_guard())
     OFFLINE_GUARD(L"FH2MP_NO_CARPHYSICS", patch_car_physics())
     OFFLINE_GUARD(L"FH2MP_NO_CINEMATICS", patch_missing_cinematics())
-    OFFLINE_GUARD(L"FH2MP_NO_PLACEMENTFIX", patch_placement_fallback())
 #undef OFFLINE_GUARD
     log_begin();
     log_raw("offline: ");
